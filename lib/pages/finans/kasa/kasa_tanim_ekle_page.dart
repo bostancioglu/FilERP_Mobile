@@ -1,3 +1,4 @@
+import 'package:FilERP/widgets/erp_save_progress.dart';
 import '../../../widgets/finance_extra_fields.dart';
 import '../../../widgets/erp_record_fields.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -76,6 +77,7 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
   bool _loadingDoviz = false;
   bool _loadingHesap = false;
   bool _saving = false;
+  String? _savedLabel;
 
   static bool _birimTL(String? birim) {
     final b = (birim ?? '').trim().toUpperCase();
@@ -160,7 +162,10 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
       return;
     }
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _savedLabel = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
@@ -191,7 +196,8 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
           'body': dto.toJson(),
         });
         if (!mounted) return;
-        UiFeedback.showSuccess(
+        setState(() => _savedLabel = 'Cihaza kaydedildi');
+        await UiFeedback.showSuccess(
           context,
           internetYok
               ? 'İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek'
@@ -209,7 +215,8 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
       }
 
       if (!mounted) return;
-      UiFeedback.showSuccess(
+      setState(() => _savedLabel = 'Kaydedildi');
+      await UiFeedback.showSuccess(
         context,
         isEdit ? 'Kasa güncellendi.' : 'Kasa oluşturuldu.',
         autoPop: true,
@@ -675,7 +682,9 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
       child: PermissionAction(
           modules: [1001],
           access: Access.write,
-          child: ElevatedButton.icon(
+          child: _saving
+                ? ErpSaveStatus(done: _savedLabel != null, success: _savedLabel ?? 'Kaydedildi')
+                : ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: _scheme.primary,
               foregroundColor: _scheme.onPrimary,
@@ -683,24 +692,16 @@ class _KasaTanimEklePageState extends State<KasaTanimEklePage> {
                   borderRadius: BorderRadius.circular(14)),
               elevation: 0,
             ),
-            icon: _saving
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white))
-                : Icon(isEdit ? Icons.save_rounded : Icons.add_rounded,
+            icon: Icon(isEdit ? Icons.save_rounded : Icons.add_rounded,
                     size: 20),
             label: Text(
-              _saving
-                  ? 'Kaydediliyor...'
-                  : (isEdit ? 'Güncelle' : 'Kasa Oluştur'),
+              (isEdit ? 'Güncelle' : 'Kasa Oluştur'),
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 15,
                   fontWeight: FontWeight.w600),
             ),
-            onPressed: _saving ? null : _save,
+            onPressed: _save,
           )),
     );
   }

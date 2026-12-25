@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../../config/api_config.dart';
 import '../auth/authorization_session.dart';
+import '../auth/operation_visibility.dart';
 import '../auth/authorized_http.dart' as http;
 
 class DashboardMetric {
@@ -41,7 +42,9 @@ class AdminDashboardService {
     final revision = session.revision;
     final base = ApiConfig.baseUrl;
     final token = session.activeToken ?? '';
-    Future<List<Map<String, dynamic>>> get(String path) async {
+    final visibility = await OperationVisibility.load(token);
+    Future<List<Map<String, dynamic>>> get(String path,
+        {bool transaction = true}) async {
       if (revision != session.revision) throw StateError('Oturum değişti.');
       final response = await http.get(Uri.parse('$base/$path'), headers: {
         'Authorization': 'Bearer $token',
@@ -53,9 +56,10 @@ class AdminDashboardService {
           (body['Errors'] is List && (body['Errors'] as List).isNotEmpty)) {
         throw StateError('Geçersiz veri');
       }
-      return (body['Data'] as List)
+      final rows = (body['Data'] as List)
           .map((r) => Map<String, dynamic>.from(r as Map))
           .toList();
+      return transaction ? visibility.documents(rows).toList() : rows;
     }
 
     Future<DashboardMetric> source(
@@ -70,7 +74,7 @@ class AdminDashboardService {
 
     Future<List<Map<String, dynamic>>> movements(
         String account, String path) async {
-      final accounts = await get(account);
+      final accounts = await get(account, transaction: false);
       final result = <Map<String, dynamic>>[];
       // Sequential requests avoid overwhelming the existing per-account API.
       for (final a in accounts) {

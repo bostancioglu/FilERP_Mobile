@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../../../widgets/finance_extra_fields.dart';
 import '../../../widgets/erp_record_fields.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -164,7 +165,7 @@ class _KasahareketEklePageState extends State<KasahareketEklePage>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 3, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabs.addListener(() {
       if (mounted) setState(() {});
     });

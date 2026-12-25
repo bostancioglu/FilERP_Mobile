@@ -12,8 +12,8 @@ import '../../models/entities/stok/stok_list_dto.dart';
 import '../../models/entities/stok/stok_dto.dart';
 import '../../models/entities/proje/proje_dto.dart';
 import '../../models/entities/olcubirimi/olcubr_dto.dart';
-import '../../services/depo/depo_service.dart';
-import '../../services/stok/stok_service.dart';
+import '../../services/depo/dat/dat_service.dart';
+import '../../services/offline/offline_service.dart';
 import '../../services/helper/olcubr_service.dart';
 import '../../helpers/weighted_barcode_helper.dart';
 import '../../helpers/ui_feedback.dart';
@@ -148,6 +148,7 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
     c.id = s.id;
     c.datid = s.datid;
     c.stokid = s.stokid;
+    c.paketadedi = s.paketadedi;
     c.stokozelliksabitid = s.stokozelliksabitid;
     c.cikacagisubeid = s.cikacagisubeid;
     c.gidecegisubeid = s.gidecegisubeid;
@@ -170,24 +171,19 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
 
   Future<void> _loadCikisDepoadresler(int depoId) async {
     // Mevcut seçimi sakla — düzenleme modunda kaybetmemek için
-    final mevcutId = _k.cikacagidepoadresid;
     setState(() {
       _cikisAdresYukleniyor = true;
       _cikisDepoadresler = [];
-      _k.cikacagidepoadresid = null;
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      final list = await DepoService()
-          .getDepoadresByDepoId(prefs.getString("token_final") ?? "", depoId);
-      if (mounted)
+      final list = await DatService().getAddresses(
+          prefs.getString("token_final") ?? "", depoId,
+          offline: OfflineService.instance.useOfflineData);
+      if (mounted && _k.cikacagidepoid == depoId)
         setState(() {
           _cikisDepoadresler = list;
           _cikisAdresYukleniyor = false;
-          // Yüklenen listede varsa önceki seçimi geri getir
-          if (mevcutId != null && list.any((a) => a.id == mevcutId)) {
-            _k.cikacagidepoadresid = mevcutId;
-          }
         });
     } catch (_) {
       if (mounted) setState(() => _cikisAdresYukleniyor = false);
@@ -196,24 +192,19 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
 
   Future<void> _loadGirisDepoadresler(int depoId) async {
     // Mevcut seçimi sakla — düzenleme modunda kaybetmemek için
-    final mevcutId = _k.gidecegidepoadresid;
     setState(() {
       _girisAdresYukleniyor = true;
       _girisDepoadresler = [];
-      _k.gidecegidepoadresid = null;
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      final list = await DepoService()
-          .getDepoadresByDepoId(prefs.getString("token_final") ?? "", depoId);
-      if (mounted)
+      final list = await DatService().getAddresses(
+          prefs.getString("token_final") ?? "", depoId,
+          offline: OfflineService.instance.useOfflineData);
+      if (mounted && _k.gidecegidepoid == depoId)
         setState(() {
           _girisDepoadresler = list;
           _girisAdresYukleniyor = false;
-          // Yüklenen listede varsa önceki seçimi geri getir
-          if (mevcutId != null && list.any((a) => a.id == mevcutId)) {
-            _k.gidecegidepoadresid = mevcutId;
-          }
         });
     } catch (_) {
       if (mounted) setState(() => _girisAdresYukleniyor = false);
@@ -289,7 +280,9 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final stok = await StokService().getStokById(token, stokId);
+      final stok = await DatService().getStock(token, stokId,
+          offline: OfflineService.instance.useOfflineData);
+      if (stok == null) return;
       if (!mounted || _k.stokid != stokId) return;
       setState(() {
         _k.stok = stok;
@@ -312,6 +305,7 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
         });
       }
     } catch (_) {
+      if (OfflineService.instance.useOfflineData) return;
       try {
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString("token_final") ?? "";
@@ -325,39 +319,21 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
     }
   }
 
-  ({StokListDto? stok, double? quantity}) _resolveStokByBarcode(String barkod) {
-    final normalized = barkod.trim().toLowerCase();
-    for (final stok in widget.stoklar) {
-      if (stok.getBarkodListesi().any((b) => b.toLowerCase() == normalized)) {
-        return (stok: stok, quantity: null);
-      }
-    }
-
-    final weighted = WeightedBarcodeHelper.tryParse(barkod);
-    if (weighted == null) {
-      return (stok: null, quantity: null);
-    }
-
-    final weightedKey = weighted.stockBarcode.toLowerCase();
-    for (final stok in widget.stoklar) {
-      if (stok.getBarkodListesi().any((b) => b.toLowerCase() == weightedKey)) {
-        return (stok: stok, quantity: weighted.quantity);
-      }
-    }
-
-    return (stok: null, quantity: null);
-  }
-
   Future<void> _applyScannedStok(String barkod) async {
-    final result = _resolveStokByBarcode(barkod);
-    final secilen = result.stok;
+    final result = await StockBarcodeIndex.lookup(widget.stoklar, barkod);
+    if (!mounted) return;
+    final secilen = result.stock;
     if (secilen == null) {
       _uyari("Barkod bulunamadi: $barkod");
       return;
     }
 
     setState(() {
-      if (_k.stokid != secilen.Id) _k.stokozelliksabitid = null;
+      if (_k.stokid != secilen.Id) {
+        _k.stokozelliksabitid = null;
+        _k.paketadedi = 0;
+      }
+      _k.paketadedi = _k.barkodAdedi + 1;
       _k.stokid = secilen.Id;
       _k.stok = StokDto(Id: secilen.Id, Kod: secilen.Kod, Ad: secilen.Ad);
       if (result.quantity != null) {
@@ -491,6 +467,7 @@ class _DatKalemSheetState extends State<_DatKalemSheet> {
                   if (secilen != null) {
                     setState(() {
                       if (_k.stokid != secilen.Id) _k.stokozelliksabitid = null;
+                      if (_k.stokid != secilen.Id) _k.paketadedi = 0;
                       _k.stokid = secilen.Id;
                       _k.stok = StokDto(
                           Id: secilen.Id, Kod: secilen.Kod, Ad: secilen.Ad);

@@ -1,8 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
+    id("com.google.gms.google-services")
 }
+
+val filerpReleaseKeystore = Properties().apply {
+    val localProperties = rootProject.file("local.properties")
+    if (localProperties.isFile) localProperties.inputStream().use { load(it) }
+}.getProperty("filerp.releaseKeystore")?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.example.rotakod"
@@ -26,13 +34,28 @@ defaultConfig {
     versionName = flutter.versionName
 }
 
+    val debugSigning = signingConfigs.getByName("debug")
+    val releaseSigning = filerpReleaseKeystore?.let { keystore ->
+        signingConfigs.create("filerpRelease") {
+            storeFile = rootProject.file(keystore)
+            storePassword = debugSigning.storePassword
+            keyAlias = debugSigning.keyAlias
+            keyPassword = debugSigning.keyPassword
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = releaseSigning ?: debugSigning
         }
     }
 }
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
+    implementation("androidx.core:core-ktx:1.13.1")
 }

@@ -1,3 +1,5 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/theme/erp_motion.dart';
 import '../../widgets/commercial_document_fields.dart';
 import '../../widgets/document_extra_notes.dart';
 import '../../widgets/fatura/fatura_genel_iskonto_sheet.dart';
@@ -80,7 +82,7 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this)..addListener(_tabChanged);
+    _tabs = TabController(length: 3, vsync: this, animationDuration: ErpMotion.tabDuration)..addListener(_tabChanged);
     final now = DateTime.now();
     _quote
       ..tarih = now
@@ -413,13 +415,16 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
+      final no = _number.text.trim() == _quote.belgeno
+          ? _quote.belgeno!
+          : belgeNoTamamla(_number.text);
       _quote
         ..subeid = prefs.getInt('sube_id') ?? 0
-        ..belgeno = _number.text.trim()
+        ..belgeno = no
         ..aciklama = _note.text.trim()
         ..kur = _foreign ? NumberFormatHelper.parse(_rate.text) : 1
         ..belgeserino =
-            '${_quote.belgeseri}${_quote.belgeyil}${_number.text.trim()}';
+            '${_quote.belgeseri}${_quote.belgeyil}$no';
       _calculate();
       if (await OfflineService.instance.getOfflineMode() ||
           !OfflineService.instance.isOnline.value) {
@@ -594,7 +599,9 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
           const SizedBox(width: 8),
           Expanded(
               flex: 3,
-              child: TextField(
+              child: BelgeNoAlani(
+                              controller: _number,
+                              child: TextField(
                   controller: _number,
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
@@ -603,7 +610,7 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
                   readOnly: _readOnly || _saving,
                   style: const TextStyle(fontSize: 13),
                   decoration: _dec('Belge No'),
-                  onChanged: (_) => _change(() {}))),
+                  onChanged: (_) => _change(() {})))),
         ]),
         const SizedBox(height: 16),
         _pair(
@@ -808,7 +815,7 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
           Text('Genel Toplam',
               style: TextStyle(fontSize: 12, color: _scheme.onSurfaceVariant)),
           const SizedBox(height: 4),
-          Text('${NumberFormatHelper.format(_quote.geneltoplam ?? 0)} ₺',
+          ErpTotal(_quote.geneltoplam ?? 0, (v) => '${NumberFormatHelper.format(v)} ₺',
               style: TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w800,
@@ -868,10 +875,11 @@ class _TeklifEntryPageState extends State<TeklifEntryPage>
                                   children: [
                                     ErpEntryActions(
                                         onAdd: () => _addLine(),
-                                        onBarcode: () =>
+                                        quickBarcodeLabel: 'Barkod Oku',
+                                        onQuickBarcode: () =>
                                             _addLine(barcode: true),
                                         onCamera: () => _addLine(camera: true),
-                                        onManual: () => _addLine(manual: true)),
+                                        onEnterBarcode: () => _addLine(manual: true)),
                                     if (_tabs.index > 0) ...[
                                       const SizedBox(height: 8),
                                       Row(children: [

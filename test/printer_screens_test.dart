@@ -33,6 +33,31 @@ void main() {
       await (FontLoader(e.key)..addFont(rootBundle.load(e.value))).load();
     }
   });
+  testWidgets('changes invoice paper margins', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(home: YaziciAyarlarPage()));
+    await tester.pumpAndSettle();
+
+    final top = find.byKey(const ValueKey('Üst boşluk'));
+    await tester.scrollUntilVisible(top, 180);
+    await tester.tap(top);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3 satır').last);
+    await tester.pumpAndSettle();
+
+    final bottom = find.byKey(const ValueKey('Alt boşluk'));
+    await tester.ensureVisible(bottom);
+    await tester.tap(bottom);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('0 satır').last);
+    await tester.pumpAndSettle();
+
+    expect(await YaziciSablonService.instance.getFaturaFisBosluklari(),
+        (ust: 3, alt: 0));
+  });
+
   for (final design in ErpDesign.values) {
     for (final brightness in Brightness.values) {
       for (final screen in ['printer', 'printer_saved', 'templates']) {

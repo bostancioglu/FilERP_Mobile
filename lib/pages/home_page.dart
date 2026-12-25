@@ -1,3 +1,5 @@
+import '../widgets/home_brand_icon.dart';
+import '../widgets/barcode_scanner_sheet.dart';
 import '../widgets/admin_dashboard_button.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -21,11 +23,14 @@ import 'login/sirket_sube_secim_page.dart';
 import '../services/login/login_service.dart';
 import 'cari/cari_list_page.dart';
 import 'stok/stok_list_page.dart';
+import 'stok/stok_sayim_page.dart';
 import 'fatura/Satisfaturasi/satisfatura_list.dart';
 import 'fatura/Alisfaturasi/alisfatura_list.dart';
 import 'depo/dat/dat_list_page.dart';
 import 'irsaliye/irsaliye_list_page.dart';
 import 'irsaliye/Alis/alisirsaliye_list.dart';
+import 'siparis/onay/siparis_onay_page.dart';
+import '../services/siparis/siparis_onay_service.dart';
 import 'siparis/Satis/satissiparis_list.dart';
 import 'depo/ambargc/ambargc_list.dart';
 import 'rapor/rapor_merkezi_page.dart';
@@ -51,6 +56,7 @@ import 'finans/borc/cekverilen_liste_page.dart';
 // import 'finans/borc/cekverileniade_liste_page.dart';
 import 'finans/borc/cekverilen_rapor_genel_page.dart';
 import 'finans/tahsilat/tahsilat_liste_page.dart';
+import 'finans/odeme/odeme_liste_page.dart';
 import 'finans/borc/cekverilen_rapor_odenecek_page.dart';
 import 'finans/senet/senetalinan_liste_page.dart';
 import 'finans/senet/senetalinan_rapor_page.dart';
@@ -190,6 +196,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final financeShortcuts = _financeShortcuts(context);
 
     return PopScope(
       canPop: false,
@@ -208,21 +215,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
 
         //  Üst Bar
-        appBar: designNotifier.value == ErpDesign.modern
+        appBar: designNotifier.value != ErpDesign.classic
             ? null
             : AppBar(
                 title: Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.asset(
-                        "assets/images/logo_filerp.png",
-                        width: 32,
-                        height: 32,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
+                    const HomeBrandIcon(),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -348,13 +347,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         body: Column(children: [
           _buildOfflineBanner(),
           Expanded(
-              child: designNotifier.value == ErpDesign.modern
+              child: designNotifier.value != ErpDesign.classic
                   ? AnaSayfaYeniTasarimPage(
+                      key: ValueKey(designNotifier.value),
+                      design: designNotifier.value,
                       kullanici: kullaniciAdi,
                       firma: sirketAdi.isEmpty ? firmaAdi : sirketAdi,
                       sube: subeAdi,
                       aksiyonlar: {
                         'Şube Değiştir': _switchBranch,
+                        'Satış Faturası': () => Navigator.push(context,
+                          PermissionMaterialPageRoute(builder: (_) => const SatisFaturaListPage())),
+                        'Barkod Okut': () async {
+                          final barcode = await Navigator.push<String>(context,
+                            MaterialPageRoute(builder: (_) => const BarcodeScannerSheet()));
+                          if (!context.mounted || barcode == null || barcode.isEmpty) return;
+                          Navigator.push(context, PermissionMaterialPageRoute(
+                            builder: (_) => StokListPage(barcode: barcode)));
+                        },
                         'Fatura': () => _openFaturaDialog(context),
                         'Sipariş': () => _openSiparisDialog(context),
                         'İrsaliye': () => _openIrsaliyeDialog(context),
@@ -368,18 +378,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             PermissionMaterialPageRoute(
                                 builder: (_) => const CariListPage())),
                         'Depo': () => _openDepoDialog(context),
+                        'Stok Sayımı': _openStokSayimi,
+                        'Araç Yükle': () => _openAracTransferleri(),
+                        'Araç Boşalt': () => _openAracTransferleri(bosalt: true),
                         'Ambar G/Ç': () => Navigator.push(
                             context,
                             PermissionMaterialPageRoute(
                                 builder: (_) => const AmbargcList())),
                         'Finans': () => _openFinansDialog(context),
+                        for (final shortcut in financeShortcuts)
+                          shortcut.title: shortcut.onTap,
                         'Raporlama': () => _openRaporDialog(context),
                         'Ayarlar': () => Navigator.push(
                             context,
                             PermissionMaterialPageRoute(
                                 builder: (_) => const AyarlarPage())),
                         'Tema': () => ThemeController.setMode(
-                            themeNotifier.value == ThemeMode.dark
+                            Theme.of(context).brightness == Brightness.dark
                                 ? ThemeMode.light
                                 : ThemeMode.dark),
                         'Yazıcı': () => Navigator.push(
@@ -430,6 +445,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             Icons.warehouse_outlined,
                             () => _openDepoDialog(context)),
                         DashboardModule(
+                            'Stok Sayımı',
+                            'Barkodla sayım ve farklar',
+                            Icons.fact_check_outlined,
+                            _openStokSayimi),
+                        DashboardModule(
                             'Ambar G/Ç',
                             'Ambar giriş ve çıkış fişleri',
                             Icons.swap_vert_rounded,
@@ -453,6 +473,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 PermissionMaterialPageRoute(
                                     builder: (_) => const CariListPage()))),
                       ],
+                      financeShortcuts: financeShortcuts,
                       onReports: () => _openRaporDialog(context),
                     )),
         ]),
@@ -532,6 +553,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           builder: (_) => const AlisSiparisList()));
                 },
               ),
+              for (final tur in SiparisOnayTuru.values)
+                _modalMenuItemIcon(
+                  context,
+                  title: tur.baslik,
+                  icon: Icons.fact_check_outlined,
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      PermissionMaterialPageRoute(
+                        builder: (_) => SiparisOnayPage(tur: tur),
+                      ),
+                    );
+                  },
+                ),
             ]));
   }
 
@@ -640,6 +676,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _dialogShell({required String title, required List<Widget> items}) =>
       ErpModuleMenu(title: title, items: items, design: designNotifier.value);
 
+  List<DashboardModule> _financeShortcuts(BuildContext context) => [
+        DashboardModule('Kasa', '', Icons.account_balance_wallet_outlined,
+            () => _openKasaDialog(context)),
+        DashboardModule('Banka', '', Icons.account_balance_outlined,
+            () => _openBankaDialog(context)),
+        DashboardModule('Çek', '', Icons.receipt_outlined,
+            () => _openCekDialog(context)),
+        DashboardModule('Senet', '', Icons.description_outlined,
+            () => _openSenetDialog(context)),
+        DashboardModule('Tahsilat', '', Icons.payments_outlined,
+            () => _openTahsilatlar(context)),
+        DashboardModule('Ödemeler', '', Icons.price_check_outlined,
+            () => _openOdemeler(context)),
+      ];
+
+  void _openTahsilatlar(BuildContext context) {
+    Navigator.push(context,
+        PermissionMaterialPageRoute(builder: (_) => const TahsilatListePage()));
+  }
+
+  void _openOdemeler(BuildContext context) {
+    Navigator.push(context,
+        PermissionMaterialPageRoute(builder: (_) => const OdemeListePage()));
+  }
+
   void _openFinansDialog(BuildContext context) {
     showDialog(
       context: context,
@@ -675,10 +736,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           iconPath: "assets/icons/finans/tahsilat.png",
           onTap: () {
             _closeAllMenuDialogs(context);
-            Navigator.push(
-                context,
-                PermissionMaterialPageRoute(
-                    builder: (_) => const TahsilatListePage()));
+            _openTahsilatlar(context);
+          },
+        ),
+        _modalMenuItem(
+          context,
+          title: "Ödemeler",
+          iconPath: "assets/icons/finans/tahsilat.png",
+          onTap: () {
+            _closeAllMenuDialogs(context);
+            _openOdemeler(context);
           },
         ),
       ]),
@@ -1015,6 +1082,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  void _openStokSayimi() {
+    Navigator.push(context, PermissionMaterialPageRoute(
+        builder: (_) => const StokSayimPage()));
+  }
+
+  void _openAracTransferleri({bool bosalt = false}) {
+    Navigator.push(
+      context,
+      PermissionMaterialPageRoute(
+        builder: (_) => DatListPage(aracYukleme: !bosalt, aracBosaltma: bosalt),
+      ),
+    );
+  }
+
   void _openDepoDialog(BuildContext context) {
     showDialog(
       context: context,
@@ -1038,10 +1119,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           icon: Icons.local_shipping_rounded,
           onTap: () {
             _closeAllMenuDialogs(context);
-            Navigator.push(
-                context,
-                PermissionMaterialPageRoute(
-                    builder: (_) => const DatListPage(aracYukleme: true)));
+            _openAracTransferleri();
+          },
+        ),
+        _modalMenuItemIcon(
+          context,
+          title: "Araç Boşalt",
+          icon: Icons.move_to_inbox_outlined,
+          onTap: () {
+            _closeAllMenuDialogs(context);
+            _openAracTransferleri(bosalt: true);
           },
         ),
       ]),

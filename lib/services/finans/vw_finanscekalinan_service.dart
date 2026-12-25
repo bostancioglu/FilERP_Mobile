@@ -1,3 +1,4 @@
+import '../auth/operation_visibility.dart';
 import 'dart:convert';
 import 'package:FilERP/services/auth/authorized_http.dart' as http;
 import '../../helpers/response.dart';
@@ -20,8 +21,11 @@ class VwFinanscekalinanService {
     );
     if (res.statusCode != 200) throw Exception(parseApiError(res));
     final body = jsonDecode(utf8.decode(res.bodyBytes));
-    final List list = body['Data'] ?? [];
-    return list.map((e) => VwFinanscekalinanDto.fromJson(e as Map<String, dynamic>)).toList();
+    final rows = ((body['Data'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>().toList();
+    final visibility = await OperationVisibility.load(token);
+    final visible = await visibility.reportRows(token, rows, ['Cekbordroid', 'Cekid']);
+    return visible.map(VwFinanscekalinanDto.fromJson).toList();
   }
 
   /// Genel Çek Listesi (Müşteri)

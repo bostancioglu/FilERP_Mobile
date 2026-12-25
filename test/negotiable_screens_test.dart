@@ -231,7 +231,11 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          SharedPreferences.setMockInitialValues({
+            if (screen.key.contains('tahsil'))
+              'token_final': 'fixture.$claims.signature',
+          });
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -375,6 +379,7 @@ void main() {
                             2,
                             (i) => {
                                   'Id': 'bordro-$i',
+                                  'Kayityapankulid': 17,
                                   'Cariid': i + 1,
                                   'Cari': customers[i],
                                   'Bankahesapid': 1,

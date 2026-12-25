@@ -1,3 +1,4 @@
+import '../auth/operation_visibility.dart';
 import '../ebelge/portal_service.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -34,7 +35,8 @@ class IrsaliyeService {
     if (res.statusCode != 200) throw Exception(_parseError(res));
     final body = jsonDecode(utf8.decode(res.bodyBytes));
     final List list = body["Data"] ?? [];
-    return list.map((e) => IrsaliyeDto.fromJson(e)).toList();
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(list.whereType<Map<String, dynamic>>()).map((e) => IrsaliyeDto.fromJson(e)).toList();
   }
 
   Future<IrsaliyeDto> getById(String token, String id) async {
@@ -102,7 +104,8 @@ class IrsaliyeService {
     if (res.statusCode != 200) throw Exception(_parseError(res));
     final body = jsonDecode(utf8.decode(res.bodyBytes));
     final List list = body["Data"] ?? [];
-    return list.map((e) => IrsaliyeDto.fromJson(e)).toList();
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(list.whereType<Map<String, dynamic>>()).map((e) => IrsaliyeDto.fromJson(e)).toList();
   }
 
   Future<IrsaliyeDto> getAlisById(String token, String id) async {

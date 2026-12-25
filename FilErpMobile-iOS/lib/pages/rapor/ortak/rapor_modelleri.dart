@@ -6,6 +6,7 @@ import '../../../models/entities/depo/depo_dto.dart';
 import '../../../models/entities/finans/banka/bankahesap_dto.dart';
 import '../../../models/entities/finans/kasa_islem/kasa_dto.dart';
 import '../../../models/entities/helper/doviz_dto.dart';
+import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/stok/stok_list_dto.dart';
 
 final _tarihFmt = DateFormat('dd.MM.yyyy');
@@ -15,6 +16,9 @@ final _miktarFmt = NumberFormat('#,##0.####', 'tr_TR');
 String rapTarih(DateTime? d) => d == null ? '' : _tarihFmt.format(d);
 String rapTutar(num v) => _tutarFmt.format(v);
 String rapMiktar(num v) => _miktarFmt.format(v);
+
+String rapKodAd(String kod, String ad) =>
+    [kod, ad].where((t) => t.isNotEmpty).join(' - ');
 
 /// İşaretli bakiye (borç +, alacak −) → "1.234,56 B" / "1.234,56 A".
 String rapBakiye(num v) {
@@ -91,6 +95,7 @@ class RaporFiltre {
   CariDtoLite? cari;
   StokListDto? stok;
   DepoDto? depo;
+  ProjeDto? proje;
   KasaDto? kasa;
   BankahesapDto? banka;
   DovizDto? doviz;
@@ -105,6 +110,7 @@ enum RaporFiltreTuru {
   cari,
   stok,
   depo,
+  proje,
   kasa,
   banka,
   doviz,

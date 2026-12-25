@@ -1,3 +1,5 @@
+import '../../../services/finans/negotiable_collection_service.dart';
+import '../../../services/offline/offline_service.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../widgets/erp_page_style.dart';
@@ -47,16 +49,23 @@ class _SenetalinanportfoydentahsilListePageState
   @override
   void initState() {
     super.initState();
+    OfflineService.instance.isSyncing.addListener(_syncChanged);
     _load();
   }
 
   @override
   void dispose() {
+    OfflineService.instance.isSyncing.removeListener(_syncChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  void _syncChanged() {
+    if (mounted && !OfflineService.instance.isSyncing.value) _load();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _yetkiHatasi = false;
@@ -100,6 +109,11 @@ class _SenetalinanportfoydentahsilListePageState
   }
 
   Future<void> _delete(SenetalinanportfoydentahsilDto c) async {
+    final local = c.Id?.startsWith('local:') == true;
+    if (!local && OfflineService.instance.useOfflineData) {
+      UiFeedback.showError(context, 'Sunucudaki bordroyu silmek için bağlantı gerekli.');
+      return;
+    }
     final onay = await UiFeedback.confirm(context,
         title: 'Tahsil Bordrosu Sil',
         message:
@@ -111,7 +125,11 @@ class _SenetalinanportfoydentahsilListePageState
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
-      await SenetalinanportfoydentahsilService().removeWithItems(token, c.Id!);
+      if (local) {
+        await OfflineService.instance.deleteItem(c.Id!.substring(6));
+      } else {
+        await SenetalinanportfoydentahsilService().removeWithItems(token, c.Id!);
+      }
       if (!mounted) return;
       UiFeedback.showDeleted(context, 'Tahsil bordrosu silindi.');
       _load();
@@ -247,6 +265,29 @@ class _SenetalinanportfoydentahsilListePageState
       );
 
   Widget _buildCard(SenetalinanportfoydentahsilDto c) {
+    const collection = NegotiableCollectionService(NegotiableCollection.portfolioNote);
+    final item = collection.pendingItems
+        .where((item) => c.Id == 'local:${item.localId}').firstOrNull;
+    if (item != null) {
+      final locked = OfflineService.instance.isSending(item) ||
+          item.payload['serverId'] != null || item.payload['sendAttempted'] == true;
+      return ErpDocumentCard(
+        number: c.Belgeserino ?? 'Tahsil bordrosu',
+        date: c.Tarih == null ? '-' : _dateFmt.format(c.Tarih!),
+        customer: collection.kind.label,
+        customerCode: '',
+        amount: '${_moneyFmt.format(c.toplamTutar)} ₺',
+        status: item.status == 'error' ? 'Gönderilemedi' : 'Gönderim bekliyor',
+        statusColor: _kGold,
+        icon: Icons.cloud_upload_outlined,
+        onTap: item.errorMessage == null ? null
+            : () => UiFeedback.showError(context, item.errorMessage!),
+        action: locked || !AuthorizationSession.instance.can(collection.kind.module, Access.create)
+            ? null
+            : IconButton(tooltip: 'Bekleyen bordroyu sil', icon: const Icon(Icons.delete_outline),
+                onPressed: () => _delete(c)),
+      );
+    }
     final taslak = c.Belgedurum == 0;
     final durumRenk = taslak ? _kGold : _kGreen;
     final hedef =

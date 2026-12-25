@@ -23,6 +23,35 @@ class FisBicim {
   final int genislik;
   const FisBicim(this.genislik);
 
+  List<FisSatir> firmaBasligi(String? firmaAdi) {
+    final ad = firmaAdi?.trim().replaceAll(RegExp(r'\s+'), ' ') ?? '';
+    if (ad.isEmpty || genislik < 1) return const [];
+    if (ad.length <= genislik ~/ 2) {
+      return [FisSatir(ad, ortali: true, kalin: true, buyuk: true)];
+    }
+
+    // Uzun unvanları normal boyda, mümkünse sözcük sınırından böl.
+    final satirlar = <FisSatir>[];
+    var kalan = ad;
+    while (kalan.length > genislik) {
+      final bosluk = kalan.lastIndexOf(' ', genislik);
+      final son = bosluk > 0 ? bosluk : genislik;
+      satirlar.add(FisSatir(kalan.substring(0, son), ortali: true, kalin: true));
+      kalan = kalan.substring(son).trimLeft();
+    }
+    if (kalan.isNotEmpty) {
+      satirlar.add(FisSatir(kalan, ortali: true, kalin: true));
+    }
+    return satirlar;
+  }
+
+  List<FisSatir> toplamlarBasligi() => bolumBasligi('TOPLAMLAR');
+
+  List<FisSatir> bolumBasligi(String baslik) => [
+        FisSatir(cizgi('=')),
+        FisSatir(baslik, ortali: true, kalin: true),
+      ];
+
   String cizgi(String ch) => ch * genislik;
 
   /// Satıra sığmayan metni keser.

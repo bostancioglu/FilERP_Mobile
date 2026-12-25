@@ -71,25 +71,8 @@ class StokListDto {
     );
   }
 
-  // Barkodları liste olarak döndüren metod
-  List<String> getBarkodListesi() {
-    // Önce stokbarkod listesini kontrol et
-    if (stokbarkod.isNotEmpty) {
-      return stokbarkod
-          .where((b) => b.Barkod != null && b.Barkod!.isNotEmpty)
-          .map((b) => b.Barkod!)
-          .toList();
-    }
-
-    // Barkodlar string'ini parse et (" - " ile ayrılmış)
-    if (Barkodlar != null && Barkodlar!.isNotEmpty) {
-      return Barkodlar!
-          .split(' - ')
-          .map((b) => b.trim())
-          .where((b) => b.isNotEmpty)
-          .toList();
-    }
-
-    return [];
-  }
+  List<String> getBarkodListesi() => {
+        for (final row in stokbarkod) (row.Barkod ?? '').trim(),
+        for (final barkod in (Barkodlar ?? '').split(' - ')) barkod.trim(),
+      }.where((barkod) => barkod.isNotEmpty).toList();
 }

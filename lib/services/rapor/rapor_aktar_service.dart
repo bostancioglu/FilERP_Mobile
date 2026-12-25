@@ -232,7 +232,7 @@ class RaporAktarService {
   static Future<void> cariExcel(
     BuildContext context,
     List<ViewCarihareket> data,
-    DateTime tarih1, DateTime tarih2,
+    DateTime? tarih1, DateTime? tarih2,
   ) async {
     final excel = Excel.createExcel();
     final sheet = excel['Cari Hareketleri'];
@@ -298,18 +298,18 @@ class RaporAktarService {
 
     final bytes = excel.encode()!;
     final dir   = await getTemporaryDirectory();
-    final file  = File('${dir.path}/cari_hareket_${_dateFmt.format(tarih1)}_${_dateFmt.format(tarih2)}.xlsx');
+    final file  = File('${dir.path}/cari_hareket_${tarih1 == null ? 'baslangic' : _dateFmt.format(tarih1)}_${tarih2 == null ? 'tumu' : _dateFmt.format(tarih2)}.xlsx');
     await file.writeAsBytes(bytes);
 
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Cari Hareket Raporu',
-        text: '${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}');
+        text: '${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}');
   }
 
   static Future<void> cariPdf(
     BuildContext context,
     List<ViewCarihareket> data,
-    DateTime tarih1, DateTime tarih2,
+    DateTime? tarih1, DateTime? tarih2,
     String? cariIsim,
   ) async {
     final doc  = pw.Document();
@@ -342,7 +342,7 @@ class RaporAktarService {
                 if (cariIsim != null)
                   pw.Expanded(child: pw.Text(cariIsim,
                       style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex("#FFFFFFB2")))),
-                pw.Text('${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}',
+                pw.Text('${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}',
                     style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex("#FFFFFFB2"))),
               ]),
             ]),
@@ -423,10 +423,10 @@ class RaporAktarService {
 
     final bytes = await doc.save();
     final dir  = await getTemporaryDirectory();
-    final file = File('${dir.path}/cari_hareket_${_dateFmt.format(tarih1)}_${_dateFmt.format(tarih2)}.pdf');
+    final file = File('${dir.path}/cari_hareket_${tarih1 == null ? 'baslangic' : _dateFmt.format(tarih1)}_${tarih2 == null ? 'tumu' : _dateFmt.format(tarih2)}.pdf');
     await file.writeAsBytes(bytes);
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Cari Hareket Raporu PDF',
-        text: '${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}');
+        text: '${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}');
   }
 }

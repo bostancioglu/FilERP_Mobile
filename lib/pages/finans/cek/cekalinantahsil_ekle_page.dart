@@ -1,3 +1,7 @@
+import 'package:FilERP/theme/erp_motion.dart';
+import '../../../services/offline/offline_service.dart';
+import '../../../services/finans/negotiable_collection_service.dart';
+import '../../../services/finans/tahsilat_service.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
@@ -11,16 +15,9 @@ import 'package:dropdown_search/dropdown_search.dart';
 import '../../../models/entities/finans/banka/bankahesap_dto.dart';
 import '../../../models/entities/finans/cek/cekalinantahsil_create_dto.dart';
 import '../../../models/entities/finans/cek/cekalinanhareket_dto.dart';
-import '../../../models/entities/finans/cek/cekalinanhareket_filter_dto.dart';
 import '../../../models/entities/finans/cek/cekalinantahsilhareket_dto.dart';
 import '../../../models/entities/finans/cek/cekalinantahsilhareket_create_dto.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
-import '../../../services/finans/bankahesap_service.dart';
-import '../../../services/finans/cekalinantahsil_service.dart';
-import '../../../services/finans/cekalinanhareket_service.dart';
-import '../../../services/finans/cekalinantahsilhareket_service.dart';
-import '../../../services/yonetim/belgeseri_service.dart';
-import '../../../services/offline/offline_service.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/belge_turu_couples.dart';
 import '../../../helpers/number_format_helper.dart';
@@ -45,16 +42,15 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
       ? const Color(0xFFFCD34D)
       : const Color(0xFF9A6700);
 
-  final _headerSvc = CekalinantahsilService();
-  final _hareketSvc = CekalinanhareketService();
-  final _tahsilHareketSvc = CekalinantahsilhareketService();
   final _fmt = DateFormat('dd.MM.yyyy');
   final _moneyFmt = NumberFormat('#,##0.00', 'tr_TR');
 
   bool _loading = true;
   bool _saving = false;
   int _phase = 1;
-  String? _headerId;
+  static const _collection = NegotiableCollectionService(NegotiableCollection.cheque);
+  final _lines = <String, Map<String, dynamic>>{};
+  Map<String, dynamic>? _header;
 
   List<BankahesapDto> _hesaplar = [];
   List<BelgeSeriDto> _seriler = [];
@@ -67,7 +63,6 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
   late final TextEditingController _belgeNoCtrl;
   late final TextEditingController _makbuzNoCtrl;
   late final TextEditingController _aciklamaCtrl;
-  final _belgeNoFocus = FocusNode();
 
   bool _availLoading = false;
   List<CekalinanhareketDto> _available = [];
@@ -78,12 +73,10 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
     super.initState();
     final now = DateTime.now();
     _tarihCtrl = TextEditingController(text: _fmt.format(now));
-    _belgeNoCtrl = TextEditingController();
+    _belgeNoCtrl = TextEditingController(
+        text: 'GÇ-${now.microsecondsSinceEpoch}');
     _makbuzNoCtrl = TextEditingController();
     _aciklamaCtrl = TextEditingController();
-    _belgeNoFocus.addListener(() {
-      if (!_belgeNoFocus.hasFocus) _normalize();
-    });
     _loadLookups();
   }
 
@@ -93,7 +86,6 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
     _belgeNoCtrl.dispose();
     _makbuzNoCtrl.dispose();
     _aciklamaCtrl.dispose();
-    _belgeNoFocus.dispose();
     super.dispose();
   }
 
@@ -101,14 +93,11 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
     setState(() => _loading = true);
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token_final') ?? '';
-    final now = DateTime.now();
 
     final results = await Future.wait([
-      BankahesapService()
-          .getAllWithoutAuth(token)
+      TahsilatService().bankAccounts(token)
           .catchError((_) => <BankahesapDto>[]),
-      BelgeSeriService()
-          .getAll(token, BelgeTuruCouples.cekBordroMusteriTahsil)
+      _collection.series(token)
           .catchError((_) => <BelgeSeriDto>[]),
     ]);
 
@@ -119,37 +108,8 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
     if (_hesaplar.isEmpty) _hesaplar = tumHesaplar;
     _seriler = results[1] as List<BelgeSeriDto>;
 
-    if (_seriler.isNotEmpty) {
-      _seciliSeri = _seriler.first.seri;
-      try {
-        final no = await _headerSvc.getNewCekalinantahsilNo(
-            token, _seciliSeri!, now.year);
-        if (mounted) _belgeNoCtrl.text = no;
-      } catch (_) {}
-    }
-
+    _seciliSeri = _seriler.firstOrNull?.seri;
     if (mounted) setState(() => _loading = false);
-  }
-
-  void _normalize() {
-    final raw = _belgeNoCtrl.text.trim();
-    if (raw.isEmpty) return;
-    final n = int.tryParse(raw.replaceAll(RegExp(r'[^\d]'), ''));
-    if (n != null) _belgeNoCtrl.text = n.toString().padLeft(8, '0');
-  }
-
-  Future<void> _fetchBelgeNo() async {
-    if (_seciliSeri == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token_final') ?? '';
-    try {
-      final no = await _headerSvc.getNewCekalinantahsilNo(
-          token, _seciliSeri!, _seciliYil);
-      if (mounted)
-        setState(() {
-          _belgeNoCtrl.text = no;
-        });
-    } catch (_) {}
   }
 
   DateTime? _parseDate(String s) {
@@ -161,6 +121,7 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
   }
 
   Future<void> _createHeaderAndContinue() async {
+    if (_saving) return;
     if (_seciliHesap == null) {
       UiFeedback.showError(
           context, 'Lütfen naktin gideceği banka hesabını seçiniz.');
@@ -169,15 +130,12 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
 
     setState(() => _saving = true);
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token_final') ?? '';
-
       final dto = CekalinantahsilCreateDto()
         ..bankahesapid = _seciliHesap!.Id
         ..belgeseri = _seciliSeri
         ..belgeyil = _seciliYil
         ..belgeno = _belgeNoCtrl.text.trim()
-        ..belgeserino = '${_seciliSeri ?? ''}$_seciliYil'
+        ..belgeserino = _belgeNoCtrl.text.trim()
         ..belgeturu = BelgeTuruCouples.cekBordroMusteriTahsil
         ..tarih = _parseDate(_tarihCtrl.text)
         ..makbuzno =
@@ -186,10 +144,13 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
             ? null
             : _aciklamaCtrl.text.trim();
 
-      final id = await _headerSvc.saveSingle(token, dto);
+      if (dto.tarih == null) {
+        UiFeedback.showError(context, 'Geçerli bir bordro tarihi seçiniz.');
+        return;
+      }
+      _header = dto.toJson();
       if (!mounted) return;
       setState(() {
-        _headerId = id;
         _phase = 2;
       });
       await _loadAvailable();
@@ -201,28 +162,24 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
   }
 
   Future<void> _loadAvailable() async {
+    if (!mounted) return;
     setState(() => _availLoading = true);
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token_final') ?? '';
     try {
-      final filter = CekalinanhareketFilterDto()
-        ..evrakdurum = [1]
-        ..evrakyeri = [2, 3] // Tahsil, Teminat
-        ..cirobankaid = _seciliHesap?.Bankaid;
-      final results = await Future.wait([
-        _hareketSvc.filter(token, filter),
-        _tahsilHareketSvc.getAllByCekalinantahsilId(token, _headerId!),
-      ]);
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token_final') ?? '';
+      final rows = await _collection.available(token, _seciliHesap?.Bankaid);
       if (!mounted) return;
       setState(() {
-        _available = results[0] as List<CekalinanhareketDto>;
-        _selected = results[1] as List<CekalinantahsilhareketDto>;
-        _availLoading = false;
+        _available = rows.map(CekalinanhareketDto.fromJson)
+            .where((item) => !_lines.containsKey(item.Id)).toList();
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _availLoading = false);
-      UiFeedback.showException(context, e);
+      if (rows.isEmpty && OfflineService.instance.useOfflineData) {
+        UiFeedback.showError(context, 'Cihazda seçilebilir evrak yok. Bağlantı varken evrak listesini açın.');
+      }
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      if (mounted) setState(() => _availLoading = false);
     }
   }
 
@@ -285,79 +242,60 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
       kur = NumberFormatHelper.parse(kurCtrl.text);
     }
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token_final') ?? '';
+    if (!mounted || h.Id == null || _lines.containsKey(h.Id)) return;
       final dto = CekalinantahsilhareketCreateDto()
         ..cekalinanhareketid = h.Id
-        ..cekalinantahsilid = _headerId
         ..kur = kur;
 
-      final manuelOffline = await OfflineService.instance.getOfflineMode();
-      final internetYok = !OfflineService.instance.isOnline.value;
-      if (manuelOffline || internetYok) {
-        await OfflineService.instance.enqueue('single_full', {
-          'endpoint': '/Cekalinantahsilhareket/SaveSingle',
-          'body': dto.toJson(),
-        });
-        if (!mounted) return;
-        setState(() {
-          _selected = [
-            ..._selected,
+      setState(() {
+        _lines[h.Id!] = {
+          ...dto.toJson(),
+          'Cekalinanhareket': {
+            'Id': h.Id,
+            'Plasiyerid': h.Plasiyerid,
+            'Dovizid': h.Dovizid,
+            'Doviztutar': h.Doviztutar,
+            'Tutar': h.Tutar,
+          },
+        };
+        _selected = [
+          ..._selected,
             CekalinantahsilhareketDto(
               Id: '',
               Cekalinanhareketid: h.Id,
-              Cekalinantahsilid: _headerId,
               Kur: kur,
               Cekalinanhareket: h,
             ),
-          ];
-          _available = _available.where((a) => a.Id != h.Id).toList();
-        });
-        UiFeedback.showSuccess(
-            context,
-            internetYok
-                ? 'İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek'
-                : 'Kayıt kuyruğa eklendi — online olunca gönderilecek');
-        return;
-      }
-
-      await _tahsilHareketSvc.saveSingle(token, dto);
-      if (!mounted) return;
-      UiFeedback.showSuccess(context, 'Çek tahsil edildi.');
-      _loadAvailable();
-    } catch (e) {
-      if (mounted) UiFeedback.showException(context, e);
-    }
+        ];
+        _available = _available.where((item) => item.Id != h.Id).toList();
+      });
   }
 
-  Future<void> _removeCek(CekalinantahsilhareketDto h) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token_final') ?? '';
-      await _tahsilHareketSvc.removeSingle(token, h.Id!);
-      if (!mounted) return;
-      UiFeedback.showDeleted(context, 'Çek tekrar beklemede duruma alındı.');
-      _loadAvailable();
-    } catch (e) {
-      if (mounted) UiFeedback.showException(context, e);
-    }
+  void _removeCek(CekalinantahsilhareketDto line) {
+    _lines.remove(line.Cekalinanhareketid);
+    setState(() {
+      _selected.remove(line);
+      if (line.Cekalinanhareket != null) _available.add(line.Cekalinanhareket!);
+    });
   }
 
   Future<void> _complete() async {
-    if (_selected.isEmpty) {
-      UiFeedback.showError(context, 'Lütfen en az bir çek tahsil ediniz.');
+    if (_saving || _header == null) return;
+    if (_lines.isEmpty) {
+      UiFeedback.showError(context, 'Bordroya en az bir kalem ekleyiniz.');
       return;
     }
     setState(() => _saving = true);
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token_final') ?? '';
-      await _headerSvc.complete(token, _headerId!);
-      if (!mounted) return;
-      UiFeedback.showSuccess(context, 'Tahsil tamamlandı.', autoPop: true);
-    } catch (e) {
-      if (mounted) UiFeedback.showException(context, e);
+      await _collection.save(_header!, _lines.values.toList());
+      if (mounted) {
+        await UiFeedback.showSuccess(
+          context, 'Bordro cihaza kaydedildi ve gönderim kuyruğuna alındı.',
+          autoPop: true,
+        );
+      }
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -461,6 +399,9 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
 
   // ── Phase 2: Çek Seçimi ───────────────────────────────────────────────
   Widget _buildPhase2() => DefaultTabController(
+        animationDuration: ErpMotion.reduced(context)
+                  ? Duration.zero
+                  : kTabScrollDuration,
         length: 2,
         child: Column(children: [
           _buildOzetBar(),
@@ -536,7 +477,7 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
                       color: _scheme.onSurfaceVariant)),
             ]),
           ),
-          Text(_moneyFmt.format(_toplamTutar),
+          ErpTotal(_toplamTutar, _moneyFmt.format,
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 16,
@@ -855,7 +796,6 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
               itemLabel: (v) => v,
               onSelected: (v) {
                 setState(() => _seciliSeri = v);
-                _fetchBelgeNo();
               },
             ),
           ),
@@ -868,7 +808,6 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
               itemLabel: (v) => '$v',
               onSelected: (v) {
                 setState(() => _seciliYil = v);
-                _fetchBelgeNo();
               },
             ),
           ),
@@ -877,13 +816,9 @@ class _CekalinantahsilEklePageState extends State<CekalinantahsilEklePage> {
             flex: 5,
             child: TextFormField(
               controller: _belgeNoCtrl,
-              focusNode: _belgeNoFocus,
+              readOnly: true,
               style: _style,
-              decoration: _dec('Belge No').copyWith(
-                suffixIcon: IconButton(
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    onPressed: _fetchBelgeNo),
-              ),
+              decoration: _dec('Geçici Belge No'),
             ),
           ),
         ]),

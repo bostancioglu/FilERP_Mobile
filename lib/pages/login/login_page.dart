@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import 'package:flutter/material.dart';
@@ -21,6 +23,7 @@ class _LoginPageState extends State<LoginPage> {
   final TextEditingController passCtrl = TextEditingController();
 
   bool isLoading = false;
+  bool _verified = false;
   bool autoFillEnabled = false;
   bool obscurePass = true;
   ServerType _selectedServer = ApiConfig.serverType;
@@ -37,14 +40,27 @@ class _LoginPageState extends State<LoginPage> {
         context: context,
         builder: (ctx) => Theme(
             data: ErpAuthLayout.themeFor(context),
-            child: AlertDialog(
-                title: const Text('Giriş Başarısız'),
-                content: Text(msg),
-                actions: [
-                  ErpDialogAction(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Tamam'))
-                ])));
+            child: TweenAnimationBuilder<double>(
+                duration: ErpMotion.reduced(ctx)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 600),
+                tween: Tween(begin: 0.0, end: 1.0),
+                builder: (_, t, child) {
+                  final progress = const Interval(.35, 1).transform(t);
+                  return Transform.translate(
+                      offset: Offset(
+                          9 * (1 - progress) * math.sin(progress * math.pi * 5),
+                          0),
+                      child: child);
+                },
+                child: AlertDialog(
+                    title: const Text('Giriş Başarısız'),
+                    content: Text(msg),
+                    actions: [
+                      ErpDialogAction(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Tamam'))
+                    ]))));
   }
 
   @override
@@ -119,6 +135,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> login() async {
+    if (isLoading || _verified) return;
     final user = userCtrl.text.trim();
     final pass = passCtrl.text.trim();
 
@@ -148,7 +165,15 @@ class _LoginPageState extends State<LoginPage> {
       }
 
       final lists = service.extractSirketSubeLists(kullanici);
+      final remembered = await service.rememberedBranch();
+      if (!mounted) return;
 
+      FocusScope.of(context).unfocus();
+      setState(() => _verified = true);
+      if (!ErpMotion.reduced(context)) {
+        await Future<void>.delayed(const Duration(milliseconds: 580));
+        if (!mounted) return;
+      }
       Navigator.pushReplacement(
         context,
         PermissionMaterialPageRoute(
@@ -156,16 +181,19 @@ class _LoginPageState extends State<LoginPage> {
             sirketler: List.from(lists["Sirketler"]),
             subeler: List.from(lists["Subeler"]),
             kullaniciDetay: kullanici,
+            initialCompanyId: remembered?.companyId,
+            initialBranchId: remembered?.branchId,
           ),
         ),
       );
     } catch (e) {
       if (mounted) {
+        _verified = false;
         final msg = e.toString().replaceFirst("Exception:", "").trim();
         _showError(msg.isNotEmpty ? msg : "Giriş sırasında bir hata oluştu");
       }
     } finally {
-      if (mounted) setState(() => isLoading = false);
+      if (mounted && !_verified) setState(() => isLoading = false);
     }
   }
 
@@ -191,6 +219,7 @@ class _LoginPageState extends State<LoginPage> {
         child: Builder(builder: (context) {
           final scheme = Theme.of(context).colorScheme;
           return ErpAuthLayout(
+            intro: true,
             onBrandLongPress: isLoading ? null : _showServerSheet,
             footer: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -227,58 +256,83 @@ class _LoginPageState extends State<LoginPage> {
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('Giriş Yap',
-                      style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onSurface)),
+                  AuthFieldEntrance(0,
+                      child: Text('Giriş Yap',
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSurface))),
                   const SizedBox(height: 20),
-                  TextField(
-                      controller: userCtrl,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                          labelText: 'Kullanıcı Adı',
-                          isDense: true,
-                          prefixIcon:
-                              Icon(Icons.person_outline_rounded, size: 20))),
-                  const SizedBox(height: 12),
-                  TextField(
-                      controller: passCtrl,
-                      obscureText: obscurePass,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => login(),
-                      decoration: InputDecoration(
-                          labelText: 'Şifre',
-                          isDense: true,
-                          prefixIcon:
-                              const Icon(Icons.lock_outline_rounded, size: 20),
-                          suffixIcon: IconButton(
-                              tooltip: obscurePass
-                                  ? 'Şifreyi Göster'
-                                  : 'Şifreyi Gizle',
-                              onPressed: () =>
-                                  setState(() => obscurePass = !obscurePass),
-                              icon: Icon(
-                                  obscurePass
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
+                  AuthFieldEntrance(1,
+                      child: TextField(
+                          controller: userCtrl,
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                              labelText: 'Kullanıcı Adı',
+                              isDense: true,
+                              prefixIcon: Icon(Icons.person_outline_rounded,
                                   size: 20)))),
+                  const SizedBox(height: 12),
+                  AuthFieldEntrance(2,
+                      child: TextField(
+                          controller: passCtrl,
+                          obscureText: obscurePass,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => login(),
+                          decoration: InputDecoration(
+                              labelText: 'Şifre',
+                              isDense: true,
+                              prefixIcon: const Icon(Icons.lock_outline_rounded,
+                                  size: 20),
+                              suffixIcon: IconButton(
+                                  tooltip: obscurePass
+                                      ? 'Şifreyi Göster'
+                                      : 'Şifreyi Gizle',
+                                  onPressed: () => setState(
+                                      () => obscurePass = !obscurePass),
+                                  icon: Icon(
+                                      obscurePass
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                      size: 20))))),
                   const SizedBox(height: 8),
-                  Row(children: [
-                    const Expanded(
-                        child: Text('Otomatik Giriş',
-                            style: TextStyle(fontSize: 12))),
-                    Switch(value: autoFillEnabled, onChanged: _toggleAutoFill)
-                  ]),
+                  AuthFieldEntrance(3,
+                      child: Row(children: [
+                        const Expanded(
+                            child: Text('Otomatik Giriş',
+                                style: TextStyle(fontSize: 12))),
+                        Switch(
+                            value: autoFillEnabled, onChanged: _toggleAutoFill)
+                      ])),
                   const SizedBox(height: 8),
-                  FilledButton(
-                      onPressed: isLoading ? null : login,
-                      child: isLoading
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Text('Giriş Yap')),
+                  AuthFieldEntrance(4,
+                      child: ErpPress(
+                          enabled: !isLoading,
+                          child: FilledButton(
+                              style: _verified
+                                  ? FilledButton.styleFrom(
+                                      disabledBackgroundColor:
+                                          const Color(0xFF067358),
+                                      disabledForegroundColor: Colors.white)
+                                  : null,
+                              onPressed: isLoading ? null : login,
+                              child: ErpStatusSwitch(
+                                  child: _verified
+                                      ? const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                              Icon(Icons
+                                                  .check_circle_outline_rounded),
+                                              SizedBox(width: 8),
+                                              Text('Doğrulandı')
+                                            ])
+                                      : isLoading
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2))
+                                          : const Text('Giriş Yap'))))),
                 ]),
           );
         }));

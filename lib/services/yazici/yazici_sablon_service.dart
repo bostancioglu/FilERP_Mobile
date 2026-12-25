@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/yazici/yazici_sablon.dart';
+import 'bluetooth_printer_preferences.dart';
 
 class YaziciSablonService {
   YaziciSablonService._();
@@ -48,30 +49,71 @@ class YaziciSablonService {
 
   // ── Kağıt eni ─────────────────────────────────────────────────────────────
 
+  String _profileKey(SharedPreferences prefs, String key) {
+    if (readPrinterLanguage(prefs) == BluetoothPrinterLanguage.escPos) {
+      return key;
+    }
+    final mac = prefs.getString(bluetoothPrinterMacKey);
+    return '$key.tspl.$mac';
+  }
+
+  static int maxSatirGenisligi(int mm, BluetoothPrinterLanguage language) {
+    if (language == BluetoothPrinterLanguage.escPos) return 64;
+    return mm >= 80 ? 44 : 53;
+  }
+
+  int _varsayilanSatirGenisligi(int mm, BluetoothPrinterLanguage language) =>
+      mm < 80 ? 32 : (language == BluetoothPrinterLanguage.tspl ? 44 : 48);
+
   Future<int> getKagitEni() async {
-    final p = await SharedPreferences.getInstance();
-    return p.getInt(_kKagitEni) ?? 80;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_profileKey(prefs, _kKagitEni)) ?? 80;
   }
 
   Future<void> setKagitEni(int mm) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setInt(_kKagitEni, mm);
-    // Kağıt eni değişince satır genişliğini varsayılana sıfırla
-    await p.setInt(_kSatirGen, mm >= 80 ? 48 : 32);
+    final prefs = await SharedPreferences.getInstance();
+    final language = readPrinterLanguage(prefs);
+    final paperKey = _profileKey(prefs, _kKagitEni);
+    final widthKey = _profileKey(prefs, _kSatirGen);
+    await prefs.setInt(paperKey, mm);
+    await prefs.setInt(widthKey, _varsayilanSatirGenisligi(mm, language));
   }
 
-  // ── Satır genişliği (karakter sayısı) ─────────────────────────────────────
-  // 58mm → varsayılan 32, 80mm → varsayılan 48
-
   Future<int> getSatirGenisligi() async {
-    final p   = await SharedPreferences.getInstance();
-    final eni = p.getInt(_kKagitEni) ?? 80;
-    return p.getInt(_kSatirGen) ?? (eni >= 80 ? 48 : 32);
+    final prefs = await SharedPreferences.getInstance();
+    final mm = prefs.getInt(_profileKey(prefs, _kKagitEni)) ?? 80;
+    final language = readPrinterLanguage(prefs);
+    final width = prefs.getInt(_profileKey(prefs, _kSatirGen));
+    return width ?? _varsayilanSatirGenisligi(mm, language);
   }
 
   Future<void> setSatirGenisligi(int genislik) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setInt(_kSatirGen, genislik.clamp(20, 64));
+    final prefs = await SharedPreferences.getInstance();
+    final mm = prefs.getInt(_profileKey(prefs, _kKagitEni)) ?? 80;
+    final maxWidth = maxSatirGenisligi(mm, readPrinterLanguage(prefs));
+    await prefs.setInt(_profileKey(prefs, _kSatirGen), genislik.clamp(20, maxWidth));
+  }
+
+  static const maxFisBoslukSatiri = 8;
+  static const _faturaUstBosluk = 'yazici_fatura_ust_bosluk';
+  static const _faturaAltBosluk = 'yazici_fatura_alt_bosluk';
+
+  Future<({int ust, int alt})> getFaturaFisBosluklari() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (
+      ust: (prefs.getInt(_profileKey(prefs, _faturaUstBosluk)) ?? 1)
+          .clamp(0, maxFisBoslukSatiri),
+      alt: (prefs.getInt(_profileKey(prefs, _faturaAltBosluk)) ?? 1)
+          .clamp(0, maxFisBoslukSatiri),
+    );
+  }
+
+  Future<void> setFaturaFisBoslugu({required bool ust, required int satir}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _profileKey(prefs, ust ? _faturaUstBosluk : _faturaAltBosluk);
+    if (!await prefs.setInt(key, satir.clamp(0, maxFisBoslukSatiri))) {
+      throw StateError('Fiş boşluğu kaydedilemedi.');
+    }
   }
 
   // ── Şablonlar ─────────────────────────────────────────────────────────────

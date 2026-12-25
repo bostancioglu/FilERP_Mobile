@@ -6,26 +6,34 @@ import 'package:flutter/material.dart';
 /// Yazıcı uzakta / kapalı olsa bile fiş ekranda kalır, yaklaşılınca "Tekrar Yazdır" denenebilir.
 ///
 /// [yazdir]: başarılıysa `null`, değilse kullanıcıya gösterilecek hata mesajını döndürür.
-Future<void> showFisOnizleme(
+Future<bool?> showFisOnizleme(
   BuildContext context, {
   required String baslik,
   required List<String> satirlar,
   required Future<String?> Function() yazdir,
+  bool kaydetSecenegi = false,
 }) {
-  return Navigator.of(context).push(PermissionMaterialPageRoute(
+  return Navigator.of(context).push<bool>(PermissionMaterialPageRoute<bool>(
     fullscreenDialog: true,
-    builder: (_) =>
-        _FisOnizlemePage(baslik: baslik, satirlar: satirlar, yazdir: yazdir),
+    builder: (_) => _FisOnizlemePage(
+        baslik: baslik,
+        satirlar: satirlar,
+        yazdir: yazdir,
+        kaydetSecenegi: kaydetSecenegi),
   ));
 }
 
 class _FisOnizlemePage extends StatefulWidget {
   final String baslik;
+  final bool kaydetSecenegi;
   final List<String> satirlar;
   final Future<String?> Function() yazdir;
 
   const _FisOnizlemePage(
-      {required this.baslik, required this.satirlar, required this.yazdir});
+      {required this.baslik,
+      required this.satirlar,
+      required this.yazdir,
+      required this.kaydetSecenegi});
 
   @override
   State<_FisOnizlemePage> createState() => _FisOnizlemePageState();
@@ -129,14 +137,16 @@ class _FisOnizlemePageState extends State<_FisOnizlemePage> {
                 child: SizedBox(
                   height: 48,
                   child: OutlinedButton(
-                    onPressed:
-                        _yaziliyor ? null : () => Navigator.of(context).pop(),
+                    onPressed: _yaziliyor
+                        ? null
+                        : () =>
+                            Navigator.of(context).pop(widget.kaydetSecenegi),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: _primary,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
                     ),
-                    child: Text('Kapat',
+                    child: Text(widget.kaydetSecenegi ? 'Kaydet' : 'Kapat',
                         style: TextStyle(
                             fontFamily: 'Roboto', fontWeight: FontWeight.w600)),
                   ),

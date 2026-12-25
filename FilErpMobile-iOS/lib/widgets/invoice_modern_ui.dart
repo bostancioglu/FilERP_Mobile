@@ -1,3 +1,4 @@
+import '../theme/erp_motion.dart';
 import 'document_filter_button.dart';
 import 'package:flutter/material.dart';
 import 'erp_ui.dart';
@@ -48,64 +49,61 @@ class InvoiceEntryHeader extends StatelessWidget {
   const InvoiceEntryHeader(
       {super.key, required this.controller, required this.lines});
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        final s = Theme.of(context).colorScheme;
-        return Padding(
-            padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
-            child: Row(children: [
-              for (var i = 0; i < 3; i++)
-                Expanded(
-                    child: Padding(
-                        padding: EdgeInsets.only(right: i == 2 ? 0 : 6),
-                        child: Material(
-                          color: controller.index == i ? s.primary : s.surface,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                  color: controller.index == i
-                                      ? s.primary
-                                      : s.outlineVariant)),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                              onTap: () => controller.animateTo(i),
-                              child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      vertical: 12, horizontal: 4),
-                                  child: Column(children: [
-                                    Badge(
-                                        isLabelVisible: i == 1 && lines > 0,
-                                        label: Text('$lines'),
-                                        child: Icon(
-                                            [
-                                              Icons.person_outline_rounded,
-                                              Icons.inventory_2_outlined,
-                                              Icons.receipt_long_outlined
-                                            ][i],
-                                            size: 19,
-                                            color: controller.index == i
-                                                ? s.onPrimary
-                                                : s.onSurfaceVariant)),
-                                    const SizedBox(height: 5),
-                                    FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                            [
-                                              'Üst Bilgiler',
-                                              'Kalemler',
-                                              'Özet'
-                                            ][i],
-                                            style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w600,
-                                                color: controller.index == i
-                                                    ? s.onPrimary
-                                                    : s.onSurfaceVariant))),
-                                  ]))),
-                        ))),
-            ]));
-      });
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    const labels = ['Üst Bilgiler', 'Kalemler', 'Özet'];
+    const icons = [
+      Icons.description_outlined,
+      Icons.inventory_2_outlined,
+      Icons.receipt_long_outlined
+    ];
+    return Container(
+        padding: const EdgeInsets.all(4),
+        margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+        decoration: BoxDecoration(
+            color:
+                Color.alphaBlend(s.primary.withValues(alpha: .05), s.surface),
+            borderRadius: BorderRadius.circular(19),
+            border: Border.all(color: s.outlineVariant)),
+        child: TabBar(
+          controller: controller,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          indicatorSize: TabBarIndicatorSize.tab,
+          dividerColor: Colors.transparent,
+          labelColor: s.onPrimary,
+          unselectedLabelColor: s.onSurfaceVariant,
+          labelStyle:
+              const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          unselectedLabelStyle:
+              const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+          splashBorderRadius: BorderRadius.circular(15),
+          indicator: BoxDecoration(
+              borderRadius: BorderRadius.circular(15),
+              color: s.primary,
+              boxShadow: [
+                BoxShadow(
+                    color: s.primary.withValues(alpha: .12),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3))
+              ]),
+          tabs: [
+            for (var i = 0; i < labels.length; i++)
+              Tab(
+                  height: 54,
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Badge(
+                            isLabelVisible: i == 1 && lines > 0,
+                            label: ErpStatusSwitch(child: Text('$lines', key: ValueKey(lines))),
+                            child: Icon(icons[i], size: 19)),
+                        const SizedBox(height: 3),
+                        FittedBox(
+                            fit: BoxFit.scaleDown, child: Text(labels[i])),
+                      ])),
+          ],
+        ));
+  }
 }
 
 class InvoiceCustomerSelector extends StatelessWidget {
@@ -116,7 +114,8 @@ class InvoiceCustomerSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
-    return Material(
+    return ErpPress(
+        child: Material(
       color: s.surface,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
@@ -155,8 +154,15 @@ class InvoiceCustomerSelector extends StatelessWidget {
                               color: s.onSurface)),
                     ])),
                 const SizedBox(width: 8),
-                Icon(Icons.expand_more_rounded, color: s.primary, size: 21),
+                ErpStatusSwitch(
+                    child: Icon(
+                        name?.isNotEmpty == true
+                            ? Icons.check_circle_rounded
+                            : Icons.chevron_right_rounded,
+                        key: ValueKey(name),
+                        color: s.primary,
+                        size: 22)),
               ]))),
-    );
+    ));
   }
 }

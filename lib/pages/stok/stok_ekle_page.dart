@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../../helpers/stock_field_schema.dart';
 import '../../widgets/erp_record_fields.dart';
 import '../../widgets/stock_card_sections.dart';
@@ -83,7 +84,7 @@ class _StokEklePageState extends State<StokEklePage>
       ..addListener(_extraChanged);
     rows = StockRowsController(initial);
     fieldsService = StockCardFieldsService(stockId: widget.editStok?.Id);
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(length: 5, vsync: this, animationDuration: ErpMotion.tabDuration);
     _fillIfEdit();
     _loadOlcu();
     _loadKategori();

@@ -13,17 +13,17 @@ import '../../../models/entities/fatura/fatura_list_dto.dart';
 import '../../../models/entities/finans/tahsilat/tahsilat_dto.dart';
 import '../../../models/entities/helper/doviz_dto.dart';
 import '../../../models/entities/plasiyer/plasiyer_dto.dart';
-import '../../../services/cari/cari_service.dart';
+import '../../../services/finans/tahsilat_service.dart';
+import '../../../services/offline/offline_service.dart';
 import '../../../services/depo/dat/dat_service.dart';
 import '../../../services/depo/depo_service.dart';
 import '../../../services/fatura/fatura_service.dart';
-import '../../../services/finans/tahsilat_service.dart';
-import '../../../services/helper/doviz_service.dart';
-import '../../../services/plasiyer/plasiyer_service.dart';
+import '../../../services/fatura/satis_fatura_offline_service.dart';
+import '../../../services/rapor/tahsilat_rapor_service.dart';
 import '../../../services/rapor/rapor_api.dart';
 import '../../../services/rapor/rapor_tablo_aktar.dart';
 import '../../../services/stok/stok_service.dart';
-import '../../../services/yazici/fis_satir.dart';
+import '../../../services/yazici/bluetooth_print_service.dart';
 import '../../../widgets/erp_selector.dart';
 import '../ortak/rapor_modelleri.dart';
 
@@ -108,10 +108,12 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
     final token = await _token();
     _kp = await KullaniciPlasiyerHelper.getir();
     try {
-      _plasiyerler = await PlasiyerService().getPlasiyerler(token);
+      _plasiyerler = await TahsilatService().salespeople(token);
     } catch (_) {}
     try {
-      _depolar = await DepoService().getDepoList(token);
+      _depolar = OfflineService.instance.useOfflineData
+          ? await SatisFaturaOfflineService().depots(token, offline: true)
+          : await DepoService().getDepoList(token);
     } catch (_) {}
 
     if (_kp.kilitli) {
@@ -162,26 +164,31 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
     try {
       final token = await _token();
       final v = _Veri();
+      final offline = OfflineService.instance.useOfflineData;
+      final lookups = TahsilatService();
+      const tahsilatRaporu = TahsilatRaporService();
 
       // 1) Ana kaynaklar (paralel)
       final sonuc = await Future.wait<Object?>([
         _guvenli<List<FaturaListDto>>('Satış faturaları',
             () => FaturaService().getSatisFaturaList(token), const []),
-        _guvenli<List<TahsilatDto>>(
-            'Tahsilatlar', () => _tahsilatlariAl(token, pid), const []),
+        _guvenli<List<TahsilatDto>?>(
+            'Tahsilatlar',
+            () => tahsilatRaporu.documents(token,
+                start: _tarih1, end: _tarih2, salespersonId: pid,
+                includeUnassigned: _kp.kilitli),
+            null),
         _guvenli<List<RaporKayit>>(
           'Kasa hareketleri',
-          () => RaporApi.post(
-              'VW_Finanskasahareket/Query',
-              RaporApi.filtre(
-                  tarih1: _tarih1, tarih2: _tarih2, plasiyerid: pid)),
+          () => tahsilatRaporu.cashMovements(
+              start: _tarih1, end: _tarih2, salespersonId: pid),
           const [],
         ),
         _guvenli<List<CariDtoLite>>(
-            'Cari listesi', () => CariService().getCariler(token), const []),
+            'Cari listesi', () => lookups.customers(token), const []),
         _guvenli<List<DovizDto>>(
-            'Döviz listesi', () => DovizService().getDovizler(token), const []),
-        _aracDeposuBul(token, pid),
+            'Döviz listesi', () => lookups.currencies(token), const []),
+        if (!offline) _aracDeposuBul(token, pid) else Future<DepoDto?>.value(_arac),
       ]);
 
       final faturalar = (sonuc[0] as List<FaturaListDto>)
@@ -191,11 +198,8 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
               // Plasiyer kullanıcıda sunucu zaten süzüyor; yönetici girişinde plasiyere göre süzülür.
               (f.plasiyerid == pid || (f.plasiyerid == null && _kp.kilitli)))
           .toList();
-      final tahsilatlar = (sonuc[1] as List<TahsilatDto>)
-          .where((t) =>
-              _aralikta(t.Tarih) &&
-              (t.Plasiyerid == pid || (t.Plasiyerid == null && _kp.kilitli)))
-          .toList();
+      final tahsilatBelgeleri = sonuc[1] as List<TahsilatDto>?;
+      final tahsilatlar = tahsilatBelgeleri ?? const <TahsilatDto>[];
       final kasaHareketler = sonuc[2] as List<RaporKayit>;
       final cariler = {
         for (final c in (sonuc[3] as List<CariDtoLite>)) c.Id: c
@@ -233,13 +237,14 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
           v.bakiyedenTahsilat += tutar;
         }
         if (t.Tip == 3) krediKarti += tutar;
-        final tur = t.Tip == 1
-            ? 'Nakit'
-            : t.Tip == 2
-                ? 'Banka'
-                : t.Tip == 3
-                    ? 'Kredi Kartı'
-                    : 'Tahsilat';
+        final tur = switch (t.Tip) {
+          1 => 'Nakit',
+          2 => 'Banka',
+          3 => 'Kredi Kartı',
+          4 => 'Çek',
+          5 => 'Senet',
+          _ => 'Tahsilat',
+        };
         final no = (t.Belgeserino ?? '').isNotEmpty
             ? t.Belgeserino!
             : '${t.Belgeseri ?? ''}${t.Belgeno ?? ''}';
@@ -257,9 +262,9 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
       // Tahsilat ekranından gelenler (belge türü 72) yukarıda sayıldığı için atlanır.
       final cariIdleriKasa = <int>{};
       for (final r in kasaHareketler) {
-        if (r.i("belgeturu") == 72) continue;
-        if (r.i("islemtipi") != 1 || r.i("giriscikis") != 1) continue;
-        final tutar = r.d("tutar") != 0 ? r.d("tutar") : r.d("borctutar");
+        if (!TahsilatRaporService.isCashCollection(
+            r, includeDocuments: tahsilatBelgeleri == null)) continue;
+        final tutar = TahsilatRaporService.cashAmount(r);
         v.bakiyedenTahsilat += tutar;
         v.tahsilatDetay.add((
           r.s('belgeno'),
@@ -303,10 +308,12 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
         ...tahsilatlar.map((t) => t.Cariid).whereType<int>(),
         ...cariIdleriKasa,
       };
-      v.eskiBakiye = await _eskiBakiye(cariIdleri);
+      if (!offline) v.eskiBakiye = await _eskiBakiye(cariIdleri);
 
       // 5) Araç deposu: sahaya çıkış değeri + stok durumu
-      if (aracId != null) {
+      if (offline) {
+        _uyarilar.add('Çevrim dışı · Cihazdaki kayıtlar gösteriliyor.');
+      } else if (aracId != null) {
         await _aracHesapla(token, v, aracId, dovizler);
       } else {
         _uyarilar.add(
@@ -337,31 +344,6 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
         (DepoDto()..id = id);
   }
 
-  /// Tahsilat listesi yetki ister (Tümünü okuma); plasiyerde yoksa cari hareket görünümünden (Belgeturu 72) okunur.
-  Future<List<TahsilatDto>> _tahsilatlariAl(String token, int pid) async {
-    try {
-      return await TahsilatService().getAll(token);
-    } catch (_) {
-      final satirlar = await RaporApi.post(
-        'VW_Carihareket/Filter',
-        RaporApi.filtre(tarih1: _tarih1, tarih2: _tarih2, plasiyerid: pid),
-      );
-      return [
-        for (final r in satirlar)
-          if (r.i('belgeturu') == 72)
-            TahsilatDto(
-              Id: r.s('belgeid'),
-              Cariid: r.i('cariid'),
-              Tarih: r.t('tarih'),
-              Tahsilattutari: r.d('alacaktutar'),
-              Plasiyerid: pid,
-              Islembelgeid: r.s('ekid').isEmpty ? null : r.s('ekid'),
-              Belgeno: r.s('belgeno'),
-            ),
-      ];
-    }
-  }
-
   Future<double> _eskiBakiye(Set<int> cariIdleri) async {
     if (cariIdleri.isEmpty) return 0;
     // Cari eski bakiye: her zaman GÜNÜN TARİHİNDEN ÖNCEKİ bakiye (seçilen aralıktan bağımsız)
@@ -379,6 +361,7 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
                   'VW_Carihareket/Filter',
                   RaporApi.filtre(
                       tarih1: DateTime(2000, 1, 1), tarih2: oncesi, cariid: id),
+                  movementFilter: false,
                 );
                 // Bakiye kolonuna değil, hareket toplamına dayanır (borç − alacak)
                 return satirlar.fold<double>(
@@ -836,25 +819,26 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
   Future<void> _yazdir() async {
     final v = _veri;
     if (v == null) return;
-    final kw = await FisYazdirHelper.satirGenisligi();
     final kullanici = await FisYazdirHelper.kullaniciAdi();
+    final firmaAdi = await BluetoothPrintService.instance.getFisFirmaAdi();
     if (!mounted) return;
-    await FisYazdirHelper.onizleVeYazdir(
+    await FisYazdirHelper.metinOnizleVeYazdir(
       context,
       baslik: 'Plasiyer Özeti',
-      satirlar: _fisSatirlari(v, kw, kullanici),
-      satirGenisligi: kw,
+      satirlariOlustur: (genislik) => FisSatir.onizleme(
+        _fisSatirlari(v, genislik, kullanici, firmaAdi),
+        genislik,
+      ),
     );
   }
 
-  List<FisSatir> _fisSatirlari(_Veri v, int kw, String? kullaniciAdi) {
+  List<FisSatir> _fisSatirlari(
+      _Veri v, int kw, String? kullaniciAdi, String? firmaAdi) {
     final f = FisBicim(kw);
-    final now = DateTime.now();
-    String p2(int x) => x.toString().padLeft(2, '0');
     final bolumler = _bolumler(v);
 
     final l = <FisSatir>[
-      FisSatir('FilERP', ortali: true, kalin: true, buyuk: true),
+      ...f.firmaBasligi(firmaAdi),
       FisSatir('PLASİYER ÖZETİ', ortali: true, kalin: true),
       FisSatir(f.cizgi('=')),
       FisSatir(f.kes('Plasiyer : ${_plasiyer?.Adsoyad ?? ''}')),
@@ -862,21 +846,19 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
       if (_arac != null)
         FisSatir(
             f.kes('Araç Dep.: ${_arac!.kod ?? ''} ${_arac!.ad ?? ''}'.trim())),
-      FisSatir(
-          'Basım    : ${p2(now.day)}.${p2(now.month)}.${now.year} ${p2(now.hour)}:${p2(now.minute)}'),
       if (kullaniciAdi != null && kullaniciAdi.isNotEmpty)
         FisSatir(f.kes('Kullanıcı: $kullaniciAdi')),
-      FisSatir(f.cizgi('-')),
-      FisSatir('ÖZET', kalin: true),
-      FisSatir(f.cizgi('-')),
+      ...f.toplamlarBasligi(),
       for (final d in bolumler.first.degerler) FisSatir(f.satir(d.$1, d.$2)),
       FisSatir(f.cizgi('=')),
-      FisSatir(f.satir('KASA DURUM', rapTutar(v.kasaToplam)), kalin: true),
+      const FisSatir('KASA DURUM', kalin: true),
       FisSatir(f.cizgi('-')),
       for (final k in v.kasalar)
         FisSatir(f.satir('${k.$1} ${k.$2}'.trim(), rapTutar(k.$4))),
+      ...f.toplamlarBasligi(),
+      FisSatir(f.satir('Kasa Toplamı', rapTutar(v.kasaToplam)), kalin: true),
       FisSatir(f.cizgi('=')),
-      FisSatir(f.satir('SATIŞLAR', rapTutar(v.guncelSatis)), kalin: true),
+      const FisSatir('SATIŞLAR', kalin: true),
       FisSatir(f.cizgi('-')),
     ];
     if (v.satislar.isEmpty) l.add(FisSatir('Satış yok'));
@@ -887,6 +869,8 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
       if (i < v.satislar.length - 1) l.add(FisSatir(f.cizgi('-')));
     }
     l
+      ..addAll(f.toplamlarBasligi())
+      ..add(FisSatir(f.satir('Satış Toplamı', rapTutar(v.guncelSatis)), kalin: true))
       ..add(FisSatir(f.cizgi('=')))
       ..add(FisSatir('STOK DURUM', kalin: true))
       ..add(FisSatir(f.cizgi('-')));
@@ -896,8 +880,16 @@ class _PlasiyerOzetiPageState extends State<PlasiyerOzetiPage> {
     for (var i = 0; i < stoklar.length; i++) {
       final s = stoklar[i];
       l.add(FisSatir(f.kes('${s.$1} ${s.$2}'.trim())));
-      l.add(FisSatir(f.satir('  G:${rapMiktar(s.$3)} Ç:${rapMiktar(s.$4)}',
-          'K:${rapMiktar(s.$5)}')));
+      var miktarSatiri = 'G: ${rapMiktar(s.$3)}';
+      for (final miktar in ['Ç:${rapMiktar(s.$4)}', 'K:${rapMiktar(s.$5)}']) {
+        if (miktarSatiri.length + 1 + miktar.length > kw) {
+          l.add(FisSatir(miktarSatiri));
+          miktarSatiri = miktar;
+        } else {
+          miktarSatiri += ' $miktar';
+        }
+      }
+      l.add(FisSatir(miktarSatiri));
       if (i < stoklar.length - 1) l.add(FisSatir(f.cizgi('-')));
     }
     l.add(FisSatir(f.cizgi('=')));

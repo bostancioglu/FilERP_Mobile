@@ -1,3 +1,8 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_page_style.dart' show ErpFormSection;
+import 'package:FilERP/widgets/erp_form_field.dart';
 import '../../../widgets/document_tracking_sheet.dart';
 import '../../../models/entities/stok/document_tracking.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
@@ -10,6 +15,7 @@ import '../../../widgets/erp_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../helpers/weighted_barcode_helper.dart';
 import '../../../helpers/lookups.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/varsayilan_depo_helper.dart';
@@ -42,6 +48,7 @@ import '../../../services/fatura/fatura_service.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
 import '../../../services/yonetim/kur_service.dart';
 import '../../../models/entities/stok/stok_dto.dart';
+import '../../../widgets/barcode_keyboard_field.dart';
 import '../../../widgets/quick_barcode_scan_sheet.dart';
 import '../../../widgets/barcode_scanner_sheet.dart';
 import '../../../services/offline/offline_service.dart';
@@ -67,6 +74,7 @@ class AlisFaturaEklePage extends StatefulWidget {
 
 class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     with SingleTickerProviderStateMixin {
+  final _kaydetButonu = GlobalKey<ErpSaveButtonState>();
   late TabController _tabController;
   late TextEditingController _tarihCtrl;
   late TextEditingController _fiiliTarihCtrl;
@@ -123,7 +131,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 3, vsync: this, animationDuration: ErpMotion.tabDuration);
 
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) setState(() {});
@@ -563,10 +571,11 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
         "${fatura.belgeseri ?? ''}${fatura.belgeyil ?? ''}${fatura.belgeno ?? ''}";
   }
 
-  Future<void> _saveFatura({bool pop = true}) async {
+  Future<bool> _saveFatura({bool pop = true}) async {
     _prepareFaturaFields();
-    _showMiniLoading(
-        _isEditMode ? "Fatura güncelleniyor..." : "Fatura güncelleniyor...");
+    final progress = ErpSaveProgress(context,
+        button: _kaydetButonu,
+        label: _isEditMode ? 'Fatura güncelleniyor...' : 'Fatura kaydediliyor...');
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -617,15 +626,18 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
         ..aciklama = fatura.aciklama;
       await svc.updateAlisSingle(token, updateDto);
 
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
+      if (!mounted) return false;
+      await progress.finish(finalSave: pop);
+      if (!mounted) return false;
       await _showResultDialog(success: true, faturaId: faturaId);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (pop) Navigator.of(context).pop(faturaId);
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop();
+      if (!mounted) return false;
+      progress.close();
       await _showResultDialog(success: false, errorMessage: e.toString());
+      return false;
     }
   }
 
@@ -647,63 +659,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
       ),
       body: Column(
         children: [
-          // TabBar
-          if (_modern)
-            InvoiceEntryHeader(
-                controller: _tabController, lines: kalemler.length)
-          else
-            Container(
-              color: _scheme.surface,
-              child: TabBar(
-                controller: _tabController,
-                indicatorSize: TabBarIndicatorSize.tab,
-                dividerColor: Colors.transparent,
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-                indicator: BoxDecoration(
-                    color: accentColor.withValues(alpha: .08),
-                    borderRadius: BorderRadius.circular(14)),
-                labelColor: accentColor,
-                unselectedLabelColor: _scheme.onSurfaceVariant,
-                indicatorColor: accentColor,
-                indicatorWeight: 3,
-                labelStyle:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                unselectedLabelStyle: const TextStyle(
-                    fontWeight: FontWeight.normal, fontSize: 12),
-                tabs: [
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.info_outline,
-                        size: 16,
-                        color: _tabController.index == 0
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Üst Bilgiler",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.list_alt,
-                        size: 16,
-                        color: _tabController.index == 1
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Kalemler",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.calculate_outlined,
-                        size: 16,
-                        color: _tabController.index == 2
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Özet",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                ],
-              ),
-            ),
+          InvoiceEntryHeader(controller: _tabController, lines: kalemler.length),
           Expanded(
               child: TabBarView(controller: _tabController, children: [
             _ustBilgilerTab(),
@@ -788,32 +744,34 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
                     )),
                 const SizedBox(width: 8),
                 Expanded(
-                    flex: 3,
+                    flex: 4,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _inputLabel("Belge No"),
                         SizedBox(
-                            height: 45,
-                            child: TextFormField(
+                            height: 48,
+                            child: BelgeNoAlani(
+                              controller: belgeNoController,
+                              child: TextFormField(
                               controller: belgeNoController,
                               inputFormatters: [
                                 LengthLimitingTextInputFormatter(9)
                               ],
-                              onChanged: (v) => fatura.belgeno = v,
+                              onChanged: (v) => fatura.belgeno = belgeNoTamamla(v),
                               style: const TextStyle(fontSize: 13),
                               decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 12),
+                                    horizontal: 7, vertical: 14),
                                 border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
+                                    borderRadius: BorderRadius.circular(13)),
                                 enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(13),
                                     borderSide: BorderSide(
                                         color: _scheme.outlineVariant)),
                               ),
-                            )),
+                            ))),
                       ],
                     )),
               ],
@@ -1152,55 +1110,14 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
             const SizedBox(height: 10),
 
             // 11. Sıra: KDV Dahil/Hariç
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _inputLabel("KDV"),
-                Container(
-                  height: 45,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: (fatura.kdvdahil ?? true)
-                        ? Colors.green.shade50
-                        : Colors.orange.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                        color: (fatura.kdvdahil ?? true)
-                            ? Colors.green.shade300
-                            : Colors.orange.shade300),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        (fatura.kdvdahil ?? true) ? "KDV Dahil" : "KDV Hariç",
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: (fatura.kdvdahil ?? true)
-                                ? Colors.green.shade700
-                                : Colors.orange.shade700),
-                      ),
-                      SizedBox(
-                          width: 38,
-                          height: 32,
-                          child: FittedBox(
-                            child: Switch(
-                              value: fatura.kdvdahil ?? true,
-                              activeColor: Colors.green.shade600,
-                              inactiveThumbColor: Colors.orange.shade600,
-                              inactiveTrackColor: Colors.orange.shade200,
-                              onChanged: (v) => setState(() {
-                                fatura.kdvdahil = v;
-                                _recalcAllKalemler();
-                              }),
-                            ),
-                          )),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+            ErpVatSwitch(
+                included: fatura.kdvdahil ?? true,
+                compact: false,
+                onChanged: (v) => setState(() {
+                  fatura.kdvdahil = v;
+                  _recalcAllKalemler();
+                }),
+              ),
           ],
         ),
       ],
@@ -1231,12 +1148,12 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
             );
             if (d != null) onPicked(d);
           },
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(13),
           child: Container(
             height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(13),
               border: Border.all(color: _scheme.outlineVariant),
               color: (_modern || _scheme.brightness == Brightness.dark)
                   ? _scheme.surfaceContainerLow
@@ -1281,98 +1198,8 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     _loadCariVadegunu(secilen.Id!);
   }
 
-  Widget _buildCariSelector() {
-    if (_modern)
-      return InvoiceCustomerSelector(
-          name: seciliCari?.Ad, code: seciliCari?.Kod, onTap: _cariSec);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: _scheme.surface,
-        borderRadius:
-            BorderRadius.circular(ErpDesignStyle.modern(context) ? 18 : 12),
-        border: Border.all(
-          color: seciliCari != null
-              ? primaryColor.withValues(alpha: 0.25)
-              : _scheme.outlineVariant,
-        ),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withValues(alpha: 0.04),
-              blurRadius: 8,
-              offset: const Offset(0, 3)),
-        ],
-      ),
-      child: Row(
-        children: [
-          // Kompakt "Cari Seç" butonu
-          OutlinedButton.icon(
-            onPressed: _cariSec,
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              side: BorderSide(color: primaryColor, width: 1.5),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            icon: Icon(Icons.business_rounded, size: 15, color: primaryColor),
-            label: Text("Cari Seç",
-                style: TextStyle(
-                    fontSize: 12,
-                    color: primaryColor,
-                    fontWeight: FontWeight.w700)),
-          ),
-          const SizedBox(width: 12),
-          // Seçili cari bilgisi
-          Expanded(
-            child: seciliCari != null
-                ? GestureDetector(
-                    onTap: _cariSec,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          seciliCari!.Kod ?? '',
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: _scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.4),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          seciliCari!.Ad ?? '',
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: primaryColor,
-                              fontWeight: FontWeight.w800),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 2,
-                        ),
-                      ],
-                    ),
-                  )
-                : GestureDetector(
-                    onTap: _cariSec,
-                    child: Text(
-                      "Cari seçilmedi",
-                      style: TextStyle(
-                          color: _scheme.onSurfaceVariant,
-                          fontSize: 13,
-                          fontStyle: FontStyle.italic),
-                    ),
-                  ),
-          ),
-          if (seciliCari != null)
-            Icon(Icons.check_circle_rounded,
-                size: 18, color: Colors.green.shade500),
-        ],
-      ),
-    );
-  }
+  Widget _buildCariSelector() => InvoiceCustomerSelector(
+      name: seciliCari?.Ad, code: seciliCari?.Kod, onTap: _cariSec);
 
 // KALEMLER TABI
   Widget _kalemlerTab() {
@@ -1937,16 +1764,14 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(
-                      "${NumberFormatHelper.format(_d(ozetGenelToplam))} $sembol",
+                    ErpTotal(_d(ozetGenelToplam), (v) => '${NumberFormatHelper.format(v)} $sembol',
                       style: const TextStyle(
                           color: Colors.white,
                           fontSize: 24,
                           fontWeight: FontWeight.w900),
                     ),
                     if (isDoviz)
-                      Text(
-                        "${NumberFormatHelper.format(ozetGenelToplam)} ₺",
+                      ErpTotal(ozetGenelToplam, (v) => '${NumberFormatHelper.format(v)} ₺',
                         style: const TextStyle(
                             color: Colors.white60, fontSize: 13),
                       ),
@@ -1997,7 +1822,10 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     final hasGenelIskonto =
         (genelIskontoOrani ?? 0) > 0 || (genelIskontoTutari ?? 0) > 0;
     return Container(
-      color: _scheme.surface,
+      decoration: BoxDecoration(
+        color: _scheme.surface,
+        border: Border(top: BorderSide(color: _scheme.outlineVariant)),
+      ),
       child: SafeArea(
           top: false,
           child: Padding(
@@ -2006,9 +1834,9 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
                 ? _buildButtonRow(hasGenelIskonto)
                 : ErpEntryActions(
                     onAdd: _addKalem,
-                    onBarcode: _addHizliBarkodKalemler,
+                    onQuickBarcode: _addHizliBarkodKalemler,
                     onCamera: () => _addDirekBarkodKalem(camera: true),
-                    onManual: () => _addDirekBarkodKalem(camera: false),
+                    onEnterBarcode: () => _addDirekBarkodKalem(camera: false),
                   ),
           )),
     );
@@ -2032,7 +1860,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
               backgroundColor:
                   hasGenelIskonto ? _scheme.primaryContainer : _scheme.surface,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(15)),
             ),
             child: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -2076,20 +1904,21 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
           child: PermissionAction(
               modules: [302],
               access: Access.write,
-              child: ElevatedButton(
+              child: ErpSaveButton(key: _kaydetButonu, radius: 15,
+                          child: ErpPress(child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _scheme.primary,
                   foregroundColor: _scheme.onPrimary,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  elevation: 2,
+                      borderRadius: BorderRadius.circular(15)),
+                  elevation: 0,
                 ),
                 onPressed: _showKaydetDialog,
                 child: const Text("Kaydet",
                     style:
                         TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              )),
+              )))),
         ),
       ],
     );
@@ -2173,13 +2002,13 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
                 child: PermissionAction(
                     modules: [302],
                     access: Access.write,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _scheme.onSurfaceVariant,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _scheme.tertiary,
+                        foregroundColor: _scheme.onTertiary,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        side: BorderSide(color: _scheme.outlineVariant),
                       ),
                       icon: const Icon(Icons.save_outlined),
                       label: const Text("Taslak Kaydet",
@@ -2208,19 +2037,25 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     // pop: false — liste sayfasına ancak belge durumu da "tamamlandı" olarak
     // güncellendikten SONRA döneceğiz, aksi halde liste taslak durumuyla
     // yenilenip kullanıcı "tamamlandı" belgeyi taslak olarak görüyordu.
-    await _saveFatura(pop: false);
-    if (!mounted) return;
+    if (!await _saveFatura(pop: false) || !mounted) return;
     // _saveFatura başarılıysa faturaId ile belgeyi tamamla
     final faturaId = _isEditMode ? widget.faturaId! : _yeniFaturaId;
     if (faturaId == null) return;
+    final progress = ErpSaveProgress(context,
+        label: 'Belge tamamlanıyor...',
+        success: 'Tamamlandı',
+        button: _kaydetButonu);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       await FaturaService().alisBelgeDurumGuncelle(token, faturaId, 1);
       if (!mounted) return;
+      await progress.finish(finalSave: true);
+      if (!mounted) return;
       Navigator.of(context).pop(faturaId);
     } catch (e) {
       if (!mounted) return;
+      progress.close();
       UiFeedback.showException(context, e);
     }
   }
@@ -2281,13 +2116,9 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
                       ? const Color(0xFFE8F5E9)
                       : const Color(0xFFFFEBEE),
                 ),
-                child: Icon(
-                  success ? Icons.check_rounded : Icons.error_outline_rounded,
-                  size: 44,
-                  color: success
-                      ? const Color(0xFF2E7D32)
-                      : const Color(0xFFC62828),
-                ),
+                child: success
+                    ? const ErpCheck(size: 44, color: Color(0xFF2E7D32))
+                    : const Icon(Icons.error_outline_rounded, size: 44, color: Color(0xFFC62828)),
               ),
               const SizedBox(height: 24),
 
@@ -2688,13 +2519,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
   }
 
   // --- YARDIMCI WIDGETLAR ---
-  Widget _inputLabel(String label) => Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 4),
-      child: Text(label,
-          style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              color: _scheme.onSurfaceVariant)));
+  Widget _inputLabel(String label) => ErpFieldLabel(label);
 
   Widget _buildSectionCard({
     String? title,
@@ -2702,50 +2527,8 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     Color? iconColor,
     required List<Widget> children,
   }) {
-    final bool hasHeader = (title != null && title.isNotEmpty) || icon != null;
-
-    return Container(
-      padding: EdgeInsets.all(_modern ? 16 : 12),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: _scheme.surface,
-        border:
-            Border.all(color: _scheme.outlineVariant.withValues(alpha: .45)),
-        borderRadius: BorderRadius.circular(_modern ? 18 : 16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: _modern ? 0 : .015),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (hasHeader) ...[
-            Row(
-              children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 18, color: iconColor ?? primaryColor),
-                  const SizedBox(width: 8),
-                ],
-                if (title != null && title.isNotEmpty)
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: iconColor ?? primaryColor,
-                    ),
-                  ),
-              ],
-            ),
-            const Divider(height: 20, thickness: 0.5),
-          ],
-          ...children,
-        ],
-      ),
+    return ErpFormSection(
+      title: title, icon: icon, iconColor: iconColor, children: children,
     );
   }
 
@@ -2753,27 +2536,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
       {required String label,
       required String value,
       required VoidCallback onTap}) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      InkWell(
-          onTap: onTap,
-          child: Container(
-              height: 45,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _scheme.outlineVariant)),
-              child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                        child: Text(value,
-                            style: const TextStyle(fontSize: 13),
-                            overflow: TextOverflow.ellipsis)),
-                    const Icon(Icons.chevron_right,
-                        size: 20, color: Colors.grey)
-                  ]))),
-    ]);
+    return ErpLookupField(label: label, value: value, onTap: onTap);
   }
 
   Widget _buildDropdown<T>(
@@ -2782,26 +2545,9 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
       required List<DropdownMenuItem<T>> items,
       required ValueChanged<T?> onChanged}) {
     final safeValue = items.any((e) => e.value == value) ? value : null;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      Container(
-          height: 45,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _scheme.outlineVariant)),
-          child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                  value: safeValue,
-                  items: items,
-                  onChanged: onChanged,
-                  isExpanded: true,
-                  isDense: true,
-                  style: TextStyle(
-                      fontFamily: 'Roboto',
-                      fontSize: 13,
-                      color: _scheme.onSurface)))),
-    ]);
+    return ErpChoiceField<T>(
+      label: label, value: safeValue, items: items, onChanged: onChanged,
+    );
   }
 
   Widget _buildVadeRow() {
@@ -3156,7 +2902,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
       return;
     }
     final result = await showQuickBarcodeScanSheet(context,
-        stoklar: stoklar, title: "Hızlı Barkod Okut");
+        stoklar: stoklar, title: "Hızlı Barkod Okut", showScanCount: true);
     if (result == null || result.lines.isEmpty || !mounted) return;
 
     final prefs = await SharedPreferences.getInstance();
@@ -3182,6 +2928,7 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
       k.stok =
           StokDto(Id: stokListDto.Id, Kod: stokListDto.Kod, Ad: stokListDto.Ad);
       k.miktar = line.quantity;
+      k.paketadedi = line.scanCount;
       k.kdvorani = 20.0;
       k.fiyat = 0.0;
       k.teslimtarihi = fatura.teslimtarihi;
@@ -3356,9 +3103,8 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text("Barkod Gir"),
-          content: TextField(
+          content: BarcodeKeyboardField(
             controller: ctrl,
-            autofocus: true,
             decoration: const InputDecoration(hintText: "Barkod"),
             onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
           ),
@@ -3375,16 +3121,8 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     }
 
     if (barcode == null || barcode.trim().isEmpty || !mounted) return;
-    final normalized = barcode.trim().toLowerCase();
-
-    StokListDto? bulunan;
-    for (final s in stoklar) {
-      if (s.getBarkodListesi().any((b) => b.toLowerCase() == normalized)) {
-        bulunan = s;
-        break;
-      }
-    }
-
+    final match = await StockBarcodeIndex.lookup(stoklar, barcode);
+    final bulunan = match.stock;
     if (bulunan == null) {
       if (!mounted) return;
       UiFeedback.showWarning(context, "Stok bulunamadı: $barcode");
@@ -3392,7 +3130,9 @@ class _AlisFaturaEklePageState extends State<AlisFaturaEklePage>
     }
 
     final preK = FaturahareketDto();
+    preK.miktar = match.quantity;
     preK.stokid = bulunan.Id;
+    preK.paketadedi = 1;
     preK.stok = StokDto(Id: bulunan.Id, Kod: bulunan.Kod, Ad: bulunan.Ad);
 
     if (!mounted) return;

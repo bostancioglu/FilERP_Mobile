@@ -20,9 +20,8 @@ import '../../../helpers/kdv_helper.dart';
 import '../../../widgets/fatura/fatura_kalem_form_sheet.dart';
 import '../../../models/entities/stok/stok_list_dto.dart';
 import '../../../services/stok/stok_service.dart';
-import '../../../helpers/belge_turu_couples.dart';
-import '../../finans/tahsilat/tahsilat_liste_page.dart';
-import '../../finans/tahsilat/tahsilat_ekle_page.dart';
+import '../../../services/finans/odeme_service.dart';
+import '../../finans/odeme/odeme_liste_page.dart';
 import 'alisfatura_ekle_page.dart';
 
 class AlisFaturaDetayPage extends StatefulWidget {
@@ -475,6 +474,7 @@ class _AlisFaturaDetayPageState extends State<AlisFaturaDetayPage> {
     kopya.faturaid = k.faturaid;
     kopya.depoid = k.depoid;
     kopya.stokid = k.stokid;
+    kopya.paketadedi = k.paketadedi;
     kopya.olcubrid = k.olcubrid;
     kopya.projeid = k.projeid;
     kopya.miktar = k.miktar;
@@ -787,15 +787,11 @@ class _AlisFaturaDetayPageState extends State<AlisFaturaDetayPage> {
                   Navigator.pop(context);
                   _belgeDurumDegistir(0);
                 }),
-          _menuItem(Icons.payments_outlined, "Tahsilat Yap", _accent, () {
-            Navigator.pop(context);
-            if (taslak) {
-              UiFeedback.showWarning(
-                  context, "Taslak fatura üzerinde tahsilat yapılamaz.");
-              return;
-            }
-            _tahsilat();
-          }),
+          if (AuthorizationSession.instance.can(1027, Access.read))
+            _menuItem(Icons.payments_outlined, "Ödemeler", _accent, () {
+              Navigator.pop(context);
+              _odemeler();
+            }),
           _menuItem(
               Icons.picture_as_pdf_outlined, "PDF Yazdır", _scheme.primary, () {
             Navigator.pop(context);
@@ -816,26 +812,27 @@ class _AlisFaturaDetayPageState extends State<AlisFaturaDetayPage> {
     );
   }
 
-  // ===================== TAHSİLAT =====================
-  Future<void> _tahsilat() async {
-    if (fatura?.id == null) return;
-    final kaynak = TahsilatKaynakBelge(
-      belgeId: fatura!.id!,
-      belgeturu: fatura!.belgeturu ?? BelgeTuruCouples.alisFaturasi,
-      belgeserino: fatura!.belgeserino,
-      belgeno: fatura!.belgeno,
-      cariid: fatura!.cariid,
-      dovizid: fatura!.dovizid,
-      projeid: fatura!.projeid,
-      plasiyerid: fatura!.plasiyerid,
-      toplamTutar: fatura!.geneltoplam ?? 0,
-      dovizToplam: _isDoviz ? fatura!.doviztoplam : null,
+  Future<void> _odemeler() async {
+    final invoice = fatura;
+    final id = invoice?.id;
+    if (invoice == null || id == null || id.isEmpty) return;
+    final source = OdemeKaynakFatura(
+      id: id,
+      number: invoice.belgeserino ?? invoice.belgeno ?? 'Alış faturası',
+      customerName: invoice.cari?.Ad,
+      customerId: invoice.cariid,
+      currencyId: invoice.dovizid,
+      projectId: invoice.projeid,
+      salespersonId: invoice.plasiyerid,
+      total: invoice.geneltoplam ?? 0,
+      foreignTotal: _isDoviz ? invoice.doviztoplam : null,
+      completed: invoice.belgedurum == 1,
     );
-    if (!mounted) return;
-    await Navigator.push(
-        context,
-        PermissionMaterialPageRoute(
-            builder: (_) => TahsilatListePage(kaynakBelge: kaynak)));
+    await Navigator.of(context).push(
+      PermissionMaterialPageRoute(
+        builder: (_) => OdemeListePage(fatura: source),
+      ),
+    );
   }
 
   Widget _menuItem(
@@ -1013,6 +1010,7 @@ class _AlisFaturaDetayPageState extends State<AlisFaturaDetayPage> {
         kopya.faturaid = k.faturaid;
         kopya.depoid = k.depoid;
         kopya.stokid = k.stokid;
+        kopya.paketadedi = k.paketadedi;
         kopya.olcubrid = k.olcubrid;
         kopya.projeid = k.projeid;
         kopya.referansid = k.referansid;

@@ -7,9 +7,9 @@ import '../../models/entities/depo/depoadres_dto.dart';
 
 class DepoService {
   Map<String, String> _headers(String token) => {
-    "Content-Type": "application/json",
-    "Authorization": "Bearer $token",
-  };
+        "Content-Type": "application/json",
+        "Authorization": "Bearer $token",
+      };
 
   Future<List<DepoDto>> getDepoList(String token) async {
     final res = await http.get(
@@ -24,8 +24,10 @@ class DepoService {
 
   /// Tam depo listesi (Plasiyerid / Plasiyerdeposu dahil). Yetki (Tümünü okuma) gerektirir.
   Future<List<DepoDto>> getTamListe(String token) async {
-    final res = await http.get(Uri.parse("${ApiConfig.baseUrl}/Depo"), headers: _headers(token));
-    if (res.statusCode != 200) throw Exception("Depo listesi alınamadı (${res.statusCode})");
+    final res = await http.get(Uri.parse("${ApiConfig.baseUrl}/Depo"),
+        headers: _headers(token));
+    if (res.statusCode != 200)
+      throw Exception("Depo listesi alınamadı (${res.statusCode})");
     final Map<String, dynamic> decoded = jsonDecode(utf8.decode(res.bodyBytes));
     final List data = decoded["Data"] ?? [];
     return data.map((e) => DepoDto.fromJson(e)).toList();
@@ -36,18 +38,23 @@ class DepoService {
   /// Metin kodla birebir eşleşirse yalnızca o kayıt gelir.
   Future<List<DepoDto>> ara(String token, String text) async {
     final res = await http.get(
-      Uri.parse("${ApiConfig.baseUrl}/Depo/Search?text=${Uri.encodeQueryComponent(text)}"),
+      Uri.parse(
+          "${ApiConfig.baseUrl}/Depo/Search?text=${Uri.encodeQueryComponent(text)}"),
       headers: _headers(token),
     );
-    if (res.statusCode != 200) throw Exception("Depo araması yapılamadı (${res.statusCode})");
+    if (res.statusCode != 200)
+      throw Exception("Depo araması yapılamadı (${res.statusCode})");
     final Map<String, dynamic> decoded = jsonDecode(utf8.decode(res.bodyBytes));
     final List data = decoded["Data"] ?? [];
     return data.map((e) => DepoDto.fromJson(e)).toList();
   }
 
-  Future<List<DepoDto>> getAllBySubeId(String token, int subeId) async {
+  Future<List<DepoDto>> getAllBySubeId(String token, int subeId,
+      {bool includeSalesperson = false}) async {
+    final endpoint =
+        includeSalesperson ? 'AllBySubeid' : 'AllBySubeidWithoutAuth';
     final res = await http.get(
-      Uri.parse("${ApiConfig.baseUrl}/Depo/AllBySubeidWithoutAuth/$subeId"),
+      Uri.parse("${ApiConfig.baseUrl}/Depo/$endpoint/$subeId"),
       headers: _headers(token),
     );
     if (res.statusCode != 200) throw Exception("Depo listesi alınamadı");
@@ -64,19 +71,23 @@ class DepoService {
     );
     if (res.statusCode != 200) throw Exception("Depo adresleri alınamadı");
     final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-    final List data = decoded is Map ? (decoded["Data"] ?? decoded["data"] ?? []) : decoded;
+    final List data =
+        decoded is Map ? (decoded["Data"] ?? decoded["data"] ?? []) : decoded;
     return data.map((e) => DepoadresDto.fromJson(e)).toList();
   }
 
   /// Depoya göre adresler — Depoadres/AllWithoutAuthByDepoid/{depoid}
-  Future<List<DepoadresDto>> getDepoadresByDepoId(String token, int depoId) async {
+  Future<List<DepoadresDto>> getDepoadresByDepoId(
+      String token, int depoId) async {
     final res = await http.get(
-      Uri.parse("${ApiConfig.baseUrl}/Depoadres/AllWithoutAuthByDepoid/$depoId"),
+      Uri.parse(
+          "${ApiConfig.baseUrl}/Depoadres/AllWithoutAuthByDepoid/$depoId"),
       headers: _headers(token),
     );
     if (res.statusCode != 200) throw Exception("Depo adresleri alınamadı");
     final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-    final List data = decoded is Map ? (decoded["Data"] ?? decoded["data"] ?? []) : decoded;
+    final List data =
+        decoded is Map ? (decoded["Data"] ?? decoded["data"] ?? []) : decoded;
     return data.map((e) => DepoadresDto.fromJson(e)).toList();
   }
 }

@@ -1,114 +1,162 @@
-import 'erp_page_style.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../helpers/barcode_read_feedback.dart';
+import '../helpers/barcode_reader_preferences.dart';
+import 'barcode_keyboard_field.dart';
+import 'erp_page_style.dart';
+
 class BarcodeScannerSheet extends StatefulWidget {
-  const BarcodeScannerSheet({super.key});
+  const BarcodeScannerSheet({
+    super.key,
+    this.playFeedback = true,
+    this.startWithCamera = false,
+  });
+
+  final bool playFeedback;
+  final bool startWithCamera;
 
   @override
   State<BarcodeScannerSheet> createState() => _BarcodeScannerSheetState();
 }
 
 class _BarcodeScannerSheetState extends State<BarcodeScannerSheet> {
-  final MobileScannerController controller = MobileScannerController(
-    detectionSpeed: DetectionSpeed.noDuplicates,
-    facing: CameraFacing.back,
-  );
+  MobileScannerController? _camera;
+  final _barcode = TextEditingController();
 
-  bool isScanned = false;
+  BarcodeReaderPreferences? _preferences;
+  bool _showCamera = false;
+  bool _submitted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    final preferences = await BarcodeReaderPreferences.load();
+    if (!mounted) return;
+    setState(() {
+      _preferences = preferences;
+      _showCamera = widget.startWithCamera || !preferences.opensTerminalScanner;
+    });
+  }
 
   @override
   void dispose() {
-    controller.dispose();
+    _barcode.dispose();
+    _camera?.dispose();
     super.dispose();
   }
 
+  void _submit(String value) {
+    final barcode = value.trim();
+    if (_submitted || barcode.isEmpty || !mounted) return;
+    _submitted = true;
+    if (widget.playFeedback) {
+      BarcodeReadFeedback.play(enabled: _preferences?.soundEnabled);
+    }
+    Navigator.pop(context, barcode);
+  }
+
   void _onDetect(BarcodeCapture capture) {
-    if (isScanned) return;
-
-    final List<Barcode> barcodes = capture.barcodes;
-    if (barcodes.isEmpty) return;
-
-    final barcode = barcodes.first;
-    if (barcode.rawValue == null || barcode.rawValue!.isEmpty) return;
-
-    setState(() {
-      isScanned = true;
-    });
-
-    // Barkod okundu, geri dön
-    Navigator.pop(context, barcode.rawValue);
+    if (!_showCamera) return;
+    for (final barcode in capture.barcodes) {
+      final raw = barcode.rawValue;
+      if (raw == null || raw.trim().isEmpty) continue;
+      _submit(raw);
+      return;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final preferences = _preferences;
+    final camera = _showCamera
+        ? (_camera ??= MobileScannerController(
+            detectionSpeed: DetectionSpeed.noDuplicates,
+            facing: CameraFacing.back,
+          ))
+        : null;
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: _showCamera ? Colors.black : colors.surface,
       appBar: ErpPageAppBar(
         context: context,
-        backgroundColor: Theme.of(context).colorScheme.surface,
+        backgroundColor: colors.surface,
+        foregroundColor: colors.onSurface,
         elevation: 0,
-        title: Text(
-          'Barkod Oku',
-          style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontWeight: FontWeight.w600),
-        ),
+        title: const Text('Barkod Oku'),
         centerTitle: true,
         leading: IconButton(
           tooltip: 'Kapat',
-          icon:
-              Icon(Icons.close, color: Theme.of(context).colorScheme.onSurface),
+          icon: const Icon(Icons.close),
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
-          IconButton(
-            icon: Icon(
-              controller.torchEnabled ? Icons.flash_on : Icons.flash_off,
-              color: Theme.of(context).colorScheme.onSurface,
+          if (camera != null)
+            IconButton(
+              icon:
+                  Icon(camera.torchEnabled ? Icons.flash_on : Icons.flash_off),
+              tooltip: 'Flaş',
+              onPressed: () async {
+                await camera.toggleTorch();
+                if (mounted) setState(() {});
+              },
             ),
-            tooltip: 'Flaş',
-            onPressed: () async {
-              await controller.toggleTorch();
-              if (mounted) setState(() {});
-            },
-          ),
+          if (preferences != null && BarcodeReaderPreferences.supportsClipboard)
+            IconButton(
+              tooltip: _showCamera ? 'El terminaliyle okut' : 'Kamerayla okut',
+              icon: Icon(_showCamera
+                  ? Icons.barcode_reader
+                  : Icons.qr_code_scanner_rounded),
+              onPressed: () => setState(() => _showCamera = !_showCamera),
+            ),
         ],
       ),
-      body: Stack(
-        children: [
-          // Kamera
-          MobileScanner(
-            controller: controller,
-            onDetect: _onDetect,
-          ),
-
-          // Overlay
-          CustomPaint(
-            painter:
-                ScannerOverlay(color: Theme.of(context).colorScheme.primary),
-            child: Container(),
-          ),
-
-          Positioned(
-              bottom: MediaQuery.of(context).padding.bottom + 16,
-              left: 16,
-              right: 16,
-              child: Center(
-                  child: Material(
-                      color: Theme.of(context).colorScheme.surface,
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                          child: Text('Barkod',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface)))))),
-        ],
-      ),
+      body: preferences == null
+          ? const Center(child: CircularProgressIndicator())
+          : camera != null
+              ? Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    MobileScanner(controller: camera, onDetect: _onDetect),
+                    IgnorePointer(
+                      child: CustomPaint(
+                          painter: ScannerOverlay(color: colors.primary)),
+                    ),
+                  ],
+                )
+              : SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        BarcodeKeyboardField(
+                          controller: _barcode,
+                          transport: preferences.transport,
+                          soundOnSubmit: false,
+                          decoration: const InputDecoration(
+                            labelText: 'Barkod',
+                            border: OutlineInputBorder(),
+                          ),
+                          onSubmitted: _submit,
+                        ),
+                        const SizedBox(height: 12),
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _barcode,
+                          builder: (context, value, _) => FilledButton(
+                            onPressed: value.text.trim().isEmpty
+                                ? null
+                                : () => _submit(value.text),
+                            child: const Text('Tamam'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
     );
   }
 }

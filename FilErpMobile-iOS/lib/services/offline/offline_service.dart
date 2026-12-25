@@ -8,8 +8,17 @@ import 'package:FilERP/services/auth/authorized_http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../config/api_config.dart';
+import '../../helpers/arac_yukleme_barkod_adedi.dart';
+import '../../helpers/satis_fatura_fis_helper.dart';
+import '../../helpers/response.dart';
+import '../../models/entities/depo/dat_dto.dart';
 import '../auth/authorization_session.dart';
+import '../stok/stok_sayim_service.dart';
 import '../depo/dat/dat_service.dart';
+import '../fatura/fatura_service.dart';
+import '../fatura/satis_fatura_offline_service.dart';
+import '../finans/tahsilat_service.dart';
+import '../finans/negotiable_collection_service.dart';
 
 /// Tek bir kuyruk kaydı
 class OfflineQueueItem {
@@ -18,7 +27,7 @@ class OfflineQueueItem {
   final Map<String, dynamic> payload;
   final DateTime createdAt;
   final String? ownerScope;
-  String status; // "pending" | "sent" | "error"
+  String status; // "draft" | "pending" | "sent" | "error"
   String? errorMessage;
 
   OfflineQueueItem({
@@ -119,6 +128,72 @@ class OfflineService {
   StreamSubscription? _connectivitySub;
 
   bool _syncing = false;
+  bool _initialized = false;
+  Timer? _documentSyncTimer;
+  String? _sendingId;
+  final Set<String> _documentEditors = {};
+
+  final ValueNotifier<int> datQueueChanges = ValueNotifier(0);
+
+  bool get useOfflineData => offlineMode.value || !isOnline.value;
+
+  bool _isLocalDocument(String type) =>
+      type == StokSayimService.queueType ||
+      type == 'dat_full' ||
+      type == SatisFaturaOfflineService.queueType ||
+      type == TahsilatService.queueType ||
+      type == NegotiableCollectionService.queueType;
+
+  List<OfflineQueueItem> getLocalDatDocuments() =>
+      getLocalDocuments('dat_full');
+
+  List<OfflineQueueItem> getLocalDocuments(String type) {
+    final scope = AuthorizationSession.instance.cacheScope;
+    if (scope == null) return [];
+    return getAll()
+        .where((item) =>
+            item.type == type &&
+            item.ownerScope == scope &&
+            item.status != 'sent')
+        .toList();
+  }
+
+  bool isSending(OfflineQueueItem item) => _sendingId == item.localId;
+
+  bool startDatEdit(String localId) => startDocumentEdit('dat_full', localId);
+
+  bool startDocumentEdit(String type, String localId) {
+    if (!getLocalDocuments(type)
+        .any((item) => item.localId == localId && !isSending(item) &&
+            item.payload['sendAttempted'] != true)) {
+      return false;
+    }
+    return _documentEditors.add(localId);
+  }
+
+  void endDatEdit(String localId) => endDocumentEdit(localId);
+
+  void endDocumentEdit(String localId) {
+    _documentEditors.remove(localId);
+    _scheduleDocumentSync();
+  }
+
+  void schedulePendingDocuments() => _scheduleDocumentSync();
+
+  void _scheduleDocumentSync({Duration delay = Duration.zero}) {
+    if (!_initialized || useOfflineData ||
+        _documentSyncTimer?.isActive == true ||
+        !getPending().any((item) =>
+            _isLocalDocument(item.type) &&
+            item.ownerScope != null &&
+            item.ownerScope == AuthorizationSession.instance.cacheScope &&
+            !_documentEditors.contains(item.localId))) {
+      return;
+    }
+    _documentSyncTimer = Timer(delay, () {
+      if (!useOfflineData) unawaited(syncAll(localDocumentsOnly: true));
+    });
+  }
 
   /// Bekleyen kayıt sayısı — UI bu ValueNotifier'ı dinler
   final ValueNotifier<int> pendingCount = ValueNotifier(0);
@@ -154,6 +229,8 @@ class OfflineService {
       isOnline.value = online;
       if (online && !_syncing) syncAll();
     });
+    _initialized = true;
+    _scheduleDocumentSync();
   }
 
   bool _connected(List<ConnectivityResult> results) =>
@@ -161,6 +238,8 @@ class OfflineService {
 
   void dispose() {
     _connectivitySub?.cancel();
+    _documentSyncTimer?.cancel();
+    datQueueChanges.dispose();
     pendingCount.dispose();
     isSyncing.dispose();
     isOnline.dispose();
@@ -182,24 +261,71 @@ class OfflineService {
   }
 
   // ─── Kuyruk işlemleri ────────────────────────────────────────────────────
-  Future<void> enqueue(String type, Map<String, dynamic> payload) async {
+  // One stable local key from the first scan through the final upload.
+  Future<void> storeCount(String id, String? scope, Map<String, dynamic> payload,
+      {required bool draft}) async {
+    final auth = AuthorizationSession.instance;
+    if (scope == null || scope != auth.cacheScope) throw const YetkiHatasi();
+    auth.require(115, Access.create);
+    final previous = _readItem(id);
+    if (previous != null && (previous.type != StokSayimService.queueType ||
+        previous.ownerScope != scope || previous.payload['sendAttempted'] == true ||
+        isSending(previous) || previous.status == 'sent' ||
+        previous.status == 'pending')) {
+      throw StateError('Sayım artık düzenlenemiyor.');
+    }
+    if (draft && (payload['raw'] as List).isEmpty && (payload['lines'] as List).isEmpty) {
+      if(previous!=null){
+        await _box.delete(id);
+        _refreshCount();
+      }
+      return;
+    }
+    final item = OfflineQueueItem(localId:id,type:StokSayimService.queueType,
+      ownerScope:scope, createdAt:previous?.createdAt ?? DateTime.now(),
+      status:draft?'draft':'pending',payload:payload);
+    await _box.put(id,jsonEncode(item.toJson()));
+    if (!draft || previous == null || previous.status != 'draft') _refreshCount();
+    if (!draft) _scheduleDocumentSync();
+  }
+
+  OfflineQueueItem? countById(String id) {
+    final item = _readItem(id);
+    return item?.type == StokSayimService.queueType &&
+        item?.ownerScope == AuthorizationSession.instance.cacheScope ? item : null;
+  }
+
+  Future<void> enqueue(String type, Map<String, dynamic> payload,
+      {bool draft = false}) async {
     final item = OfflineQueueItem(
       localId: DateTime.now().microsecondsSinceEpoch.toString(),
       type: type,
       payload: payload,
       createdAt: DateTime.now(),
       ownerScope: AuthorizationSession.instance.cacheScope,
+      status: draft ? 'draft' : 'pending',
     );
+    if (_isLocalDocument(type) && item.ownerScope == null) {
+      throw StateError('Yerel kayıt için oturum gerekli.');
+    }
     await _box.put(item.localId, jsonEncode(item.toJson()));
     _refreshCount();
+    if (_isLocalDocument(type)) _scheduleDocumentSync();
   }
 
   List<OfflineQueueItem> getAll() {
+    if (!_initialized && !Hive.isBoxOpen(_boxName)) return [];
     final items = <OfflineQueueItem>[];
     for (final raw in _box.values) {
       try {
-        items.add(
-            OfflineQueueItem.fromJson(jsonDecode(raw) as Map<String, dynamic>));
+        final item = OfflineQueueItem.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        if ((item.type == StokSayimService.queueType ||
+             item.type == TahsilatService.queueType ||
+             item.type == NegotiableCollectionService.queueType) &&
+            item.ownerScope != AuthorizationSession.instance.cacheScope) {
+          continue;
+        }
+        items.add(item);
       } catch (_) {}
     }
     items.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -210,6 +336,16 @@ class OfflineService {
       getAll().where((i) => i.status == 'pending').toList();
 
   Future<void> deleteItem(String localId) async {
+    final item = _readItem(localId);
+    if (item != null &&
+        _isLocalDocument(item.type) &&
+        (isSending(item) ||
+            (item.type == NegotiableCollectionService.queueType &&
+                (item.payload['sendAttempted'] == true ||
+                    item.payload['serverId'] != null)) ||
+            _documentEditors.contains(localId) ||
+            item.ownerScope != AuthorizationSession.instance.cacheScope))
+      return;
     await _box.delete(localId);
     _refreshCount();
   }
@@ -230,6 +366,7 @@ class OfflineService {
 
   void _refreshCount() {
     pendingCount.value = getPending().length;
+    datQueueChanges.value++;
   }
 
   Future<void> saveBarcodeScanHistory({
@@ -282,8 +419,8 @@ class OfflineService {
   }
 
   // ─── Sync ────────────────────────────────────────────────────────────────
-  Future<void> syncAll() async {
-    if (_syncing) return;
+  Future<void> syncAll({bool localDocumentsOnly = false, String? onlyId}) async {
+    if (_syncing || useOfflineData) return;
     _syncing = true;
     isSyncing.value = true;
 
@@ -293,39 +430,77 @@ class OfflineService {
       final subeId = prefs.getInt('sube_id') ?? 0;
       if (token.isEmpty) return;
 
-      final pending = getPending();
+      final pending = getPending()
+          .where((item) => onlyId == null || item.localId == onlyId)
+          .where((item) => !localDocumentsOnly || _isLocalDocument(item.type))
+          .toList();
       for (int i = 0; i < pending.length; i++) {
-        final item = pending[i];
-        // Keep legacy/unowned records for manual review; never send them under
-        // another user's, branch's or environment's credentials.
-        if (item.ownerScope == null ||
-            item.ownerScope != AuthorizationSession.instance.cacheScope)
-          continue;
+        if (useOfflineData) break;
+        final item = _readItem(pending[i].localId);
+        if (item == null ||
+            item.status != 'pending' ||
+            item.ownerScope == null ||
+            item.ownerScope != AuthorizationSession.instance.cacheScope ||
+            _documentEditors.contains(item.localId)) continue;
+
+        _sendingId = item.localId;
+        if (_isLocalDocument(item.type)) datQueueChanges.value++;
         try {
           await _process(token, subeId, item);
           item.status = 'sent';
+          item.errorMessage = null;
         } catch (e) {
-          item.status = 'error';
-          item.errorMessage = e.toString();
+          if (_isLocalDocument(item.type) && isDocumentConnectionError(e)) {
+            item.status = 'pending';
+          } else {
+            item.status = 'error';
+            item.errorMessage = e.toString();
+          }
         }
         await _box.put(item.localId, jsonEncode(item.toJson()));
+        _sendingId = null;
+        if (_isLocalDocument(item.type)) datQueueChanges.value++;
         // Sunucuyu aşırı yüklememek için işlemler arası 1 sn bekle
         if (i < pending.length - 1) {
           await Future.delayed(const Duration(seconds: 1));
         }
       }
     } finally {
+      _sendingId = null;
       _refreshCount();
       _syncing = false;
       isSyncing.value = false;
+      _scheduleDocumentSync(delay: const Duration(seconds: 20));
     }
   }
 
-  Future<void> retryItem(String localId) async {
+  OfflineQueueItem? _readItem(String localId) {
     final raw = _box.get(localId);
-    if (raw == null) return;
-    final item =
-        OfflineQueueItem.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    return raw == null
+        ? null
+        : OfflineQueueItem.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  /// [newNumber]: yalnızca numarası çakışan sayım için, kullanıcı onayıyla.
+  Future<void> retryItem(String localId, {bool newNumber = false}) async {
+    final item = _readItem(localId);
+    if (item == null || item.status == 'draft' || isSending(item)) return;
+    // Sayım, tekrar göndermeden önce belgeyi sunucuda arar; tekrar güvenlidir.
+    final count = item.type == StokSayimService.queueType;
+    if (item.payload['sendAttempted'] == true && !count) return;
+    if (_isLocalDocument(item.type) &&
+        (item.status == 'sent' ||
+            _documentEditors.contains(localId) ||
+            item.ownerScope != AuthorizationSession.instance.cacheScope)) {
+      return;
+    }
+    if (newNumber && count && item.payload['numberConflict'] == true) {
+      item.payload
+        ..remove('sendAttempted')
+        ..remove('number')
+        ..remove('manualNumber')
+        ..remove('numberConflict');
+    }
     item.status = 'pending';
     item.errorMessage = null;
     await _box.put(localId, jsonEncode(item.toJson()));
@@ -333,23 +508,38 @@ class OfflineService {
     await syncAll();
   }
 
-  /// Mevcut bir kuyruk kaydının payload'ını güncelle (offline düzenleme)
-  Future<void> updateQueueItem(
-      String localId, Map<String, dynamic> newPayload) async {
-    final raw = _box.get(localId);
-    if (raw == null) return;
-    final item =
-        OfflineQueueItem.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  Future<void> updateQueueItem(String localId, Map<String, dynamic> newPayload,
+      {bool draft = false}) async {
+    final item = _readItem(localId);
+    if (item == null ||
+        item.status == 'sent' ||
+        item.payload['sendAttempted'] == true ||
+        isSending(item) ||
+        item.ownerScope == null ||
+        item.ownerScope != AuthorizationSession.instance.cacheScope) {
+      throw StateError('Yerel kayıt artık düzenlenemiyor.');
+    }
     final updated = OfflineQueueItem(
       localId: item.localId,
       type: item.type,
-      payload: newPayload,
+      payload: {
+        ...newPayload,
+        if (item.payload['sendNumber'] != null)
+          'sendNumber': item.payload['sendNumber'],
+        if (item.payload['sendSeries'] != null)
+          'sendSeries': item.payload['sendSeries'],
+        if (item.payload['sendYear'] != null)
+          'sendYear': item.payload['sendYear'],
+        if (item.payload['sendElectronicType'] != null)
+          'sendElectronicType': item.payload['sendElectronicType'],
+      },
       createdAt: item.createdAt,
       ownerScope: item.ownerScope,
-      status: 'pending', // güncelleme → tekrar bekliyor
+      status: draft ? 'draft' : 'pending',
     );
     await _box.put(localId, jsonEncode(updated.toJson()));
     _refreshCount();
+    if (_isLocalDocument(item.type)) _scheduleDocumentSync();
   }
 
   // ─── İşlem türleri ───────────────────────────────────────────────────────
@@ -378,8 +568,23 @@ class OfflineService {
   //       yazılır, kalemler sırayla kaydedilir (DAT ile aynı akış).
   Future<void> _process(String token, int subeId, OfflineQueueItem item) async {
     switch (item.type) {
+      case StokSayimService.queueType:
+        await StokSayimService(token).sendLocal(item.payload,
+            () => _box.put(item.localId, jsonEncode(item.toJson())));
+        break;
       case 'dat_full':
-        await _processDatFull(token, subeId, item.payload);
+        await _processDatFull(token, subeId, item);
+        break;
+      case SatisFaturaOfflineService.queueType:
+        await _processSalesInvoice(token, subeId, item);
+        break;
+      case TahsilatService.queueType:
+        await _processTahsilat(token, item);
+        break;
+      case NegotiableCollectionService.queueType:
+        final kind = NegotiableCollection.values.byName(item.payload['kind'] as String);
+        await NegotiableCollectionService(kind).send(token, item,
+            () => _box.put(item.localId, jsonEncode(item.toJson())));
         break;
       case 'dat_status_change':
         await _processDatStatusChange(token, item.payload);
@@ -470,38 +675,226 @@ class OfflineService {
 
   String get _apiBase => ApiConfig.baseUrl;
 
-  Future<void> _processDatFull(
-      String token, int subeId, Map<String, dynamic> payload) async {
-    final svc = DatService();
-    final datPayload = Map<String, dynamic>.from(payload['dat'] as Map);
-
-    // 1. Taze belge numarası çek — offline sırasında başkası aynı numarayı almış olabilir
-    final seri = datPayload['belgeseri'] as String?;
-    final yil = datPayload['belgeyil'] as int? ?? DateTime.now().year;
-    if (seri != null && seri.isNotEmpty) {
-      try {
-        final yeniNo = await svc.getNewDatNo(token, seri, yil);
-        datPayload['belgeno'] = yeniNo;
-      } catch (_) {
-        // numara çekilemezse mevcut devam eder
+  Future<void> _processTahsilat(String token, OfflineQueueItem item) async {
+    final service = TahsilatService();
+    final payload = item.payload;
+    final body = Map<String, dynamic>.from(payload['body'] as Map);
+    final update = payload['update'] == true;
+    if (payload['sendAttempted'] == true) {
+      throw StateError(TahsilatService.confirmationRequired);
+    }
+    if (!update) {
+      var series = (body['Belgeseri'] as String?)?.trim() ?? '';
+      if (series.isEmpty) {
+        final options = await service.series(token, online: true);
+        series = options.map((entry) => entry.seri?.trim() ?? '')
+            .firstWhere((entry) => entry.isNotEmpty, orElse: () => '');
       }
+      if (series.isEmpty) throw StateError('Tahsilat belge serisi bulunamadı.');
+      final year = body['Belgeyil'] as int? ?? item.createdAt.year;
+      final number = await service.getNewTahsilatNo(token, series, year)
+          .timeout(const Duration(seconds: 8));
+      if (!RegExp(r'^\d{9}$').hasMatch(number)) {
+        throw StateError('Tahsilat belge numarası alınamadı.');
+      }
+      body.addAll({
+        'Belgeseri': series,
+        'Belgeyil': year,
+        'Belgeno': number,
+        'Belgeserino': '$series$year$number',
+      });
+    }
+    if (item.ownerScope != AuthorizationSession.instance.cacheScope) {
+      throw const YetkiHatasi();
+    }
+    // POST creates related cash/bank and customer entries. Persist the attempt
+    // before sending so a lost response cannot result in a second POST.
+    payload['sendAttempted'] = true;
+    await _box.put(item.localId, jsonEncode(item.toJson()));
+    try {
+      await service.sendRecord(token, body, update: update)
+          .timeout(const Duration(seconds: 15));
+    } on TahsilatRequestError catch (error) {
+      if (!error.rejected) throw StateError(TahsilatService.confirmationRequired);
+      payload.remove('sendAttempted');
+      rethrow;
+    } on YetkiHatasi {
+      payload.remove('sendAttempted');
+      rethrow;
+    } catch (_) {
+      throw StateError(TahsilatService.confirmationRequired);
+    }
+  }
+
+  Future<void> _processDatFull(
+      String token, int subeId, OfflineQueueItem item) async {
+    final svc = DatService();
+    final payload = item.payload;
+    final dat = Map<String, dynamic>.from(payload['dat'] as Map);
+    if (payload['aracYukleme'] == true) {
+      final tur = payload['aracBosaltma'] == true
+          ? AracTransferTuru.bosaltma
+          : AracTransferTuru.yukleme;
+      final aciklama = tur.aciklamaOlustur(dat['aciklama'] as String?);
+      if (aciklama.length <= 100) dat['aciklama'] = aciklama;
+    }
+    var seri = (payload['sendSeries'] ?? dat['belgeseri']) as String?;
+    final yil =
+        (payload['sendYear'] ?? dat['belgeyil']) as int? ?? item.createdAt.year;
+    if (seri == null || seri.trim().isEmpty) {
+      seri = (await svc.getSeries(token, allowStale: false))
+          .map((entry) => entry.seri?.trim())
+          .whereType<String>()
+          .where((value) => value.isNotEmpty)
+          .firstOrNull;
+    }
+    if (seri == null) throw StateError('DAT için belge serisi bulunamadı.');
+    final reservedNo = payload['sendNumber'] as String?;
+
+    final kalemler = <Map<String, dynamic>>[];
+    final stockUnits = <int, int?>{};
+    final barkodAdetleri = <int, int>{};
+    for (final raw in payload['kalemler'] as List) {
+      final kalem = Map<String, dynamic>.from(raw as Map)
+        ..remove('datid')
+        ..remove('barkodAdedi')
+        ..remove('Stok')
+        ..remove('Olcubr')
+        ..['cikacagisubeid'] = subeId
+        ..['gidecegisubeid'] = dat['gidecegisubeid'];
+      if (kalem['olcubrid'] == null && kalem['stokid'] is int) {
+        final stockId = kalem['stokid'] as int;
+        if (!stockUnits.containsKey(stockId)) {
+          final stok = await svc.getStock(token, stockId, allowStale: false);
+          stockUnits[stockId] =
+              stok?.Temelolcubr?.Id ?? stok?.Stokolcubr.firstOrNull?.Olcubr?.Id;
+        }
+        final unit = stockUnits[stockId];
+        if (unit == null)
+          throw StateError('Stok ölçü birimi alınamadı ($stockId).');
+        kalem['olcubrid'] = unit;
+      }
+      final stokId = kalem['stokid'];
+      final barkodAdedi = kalem['paketadedi'] ?? (raw as Map)['barkodAdedi'];
+      if (stokId is int && barkodAdedi is int && barkodAdedi > 0) {
+        kalem['paketadedi'] = barkodAdedi;
+        barkodAdetleri[stokId] = (barkodAdetleri[stokId] ?? 0) + barkodAdedi;
+      }
+      kalemler.add(kalem);
+    }
+    if (kalemler.isEmpty) throw StateError('Belgeye en az bir kalem ekleyin.');
+    if (item.ownerScope != AuthorizationSession.instance.cacheScope) {
+      throw const YetkiHatasi();
     }
 
-    // 2. DAT başlığını kaydet
-    final datId = await svc.saveSingle(token, datPayload);
-
-    // 3. Kalemleri sırayla kaydet
-    final kalemler = payload['kalemler'] as List<dynamic>;
-    for (int i = 0; i < kalemler.length; i++) {
-      final k = kalemler[i];
-      final km = Map<String, dynamic>.from(k as Map);
-      km['datid'] = datId;
-      km['cikacagisubeid'] = subeId;
-      km['gidecegisubeid'] = datPayload['gidecegisubeid'];
-      await svc.saveHareket(token, km);
-      if (i < kalemler.length - 1) {
-        await Future.delayed(_kalemKaydetBekleme);
+    // A response can be lost after commit. Reuse the same server number on
+    // retry so the server's document-number check can reject a duplicate.
+    final no = reservedNo ?? await svc.getNewDatNo(token, seri, yil);
+    payload['sendNumber'] = no;
+    payload['sendSeries'] = seri;
+    payload['sendYear'] = yil;
+    await _box.put(item.localId, jsonEncode(item.toJson()));
+    try {
+      final datId = await svc.saveWithItems(token, {
+        ...dat,
+        'belgeseri': seri,
+        'belgeyil': yil,
+        'belgeno': no,
+        'dathareket': kalemler,
+      });
+      if (datId != null &&
+          item.ownerScope == AuthorizationSession.instance.cacheScope) {
+        await AracYuklemeBarkodAdedi.ekle(datId, barkodAdetleri);
       }
+    } on DatSaveRejected {
+      if (reservedNo == null) {
+        payload.remove('sendNumber');
+        payload.remove('sendSeries');
+        payload.remove('sendYear');
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _processSalesInvoice(
+      String token, int subeId, OfflineQueueItem item) async {
+    final service = SatisFaturaOfflineService();
+    final payload = item.payload;
+    final header = Map<String, dynamic>.from(payload['header'] as Map);
+    var series = (payload['sendSeries'] ?? header['belgeseri']) as String?;
+    final year = (payload['sendYear'] ?? header['belgeyil']) as int? ??
+        item.createdAt.year;
+    if (series == null || series.trim().isEmpty) {
+      final defaultSeries =
+          (await service.series(token, offline: false, allowStale: false))
+              .where((entry) => (entry.seri?.trim().length ?? 0) == 3)
+              .firstOrNull;
+      series = defaultSeries?.seri?.trim();
+      header['ebelgetip'] = defaultSeries?.ebelgetip ?? 0;
+    }
+    if (series == null)
+      throw StateError('Satış faturası belge serisi bulunamadı.');
+    final localLines = (payload['kalemler'] as List).cast<Map>();
+    final koli = <int, int>{};
+    for (final line in localLines) {
+      final id = line['stokid'];
+      final adet = line['paketadedi'] ?? line['barkodAdedi'];
+      if (id is int && adet is int && adet > 0) {
+        koli.update(id, (toplam) => toplam + adet, ifAbsent: () => adet);
+      }
+    }
+    final lines = [
+      for (final line in localLines)
+        Map<String, dynamic>.from(line)
+          ..remove('faturaid')
+          ..remove('id')
+          ..remove('Stok')
+          ..remove('Olcubr')
+          ..remove('Olcubr2')
+          ..update('paketadedi', (adet) => adet,
+              ifAbsent: () => line['barkodAdedi'])
+          ..remove('barkodAdedi')
+          ..removeWhere((key, value) => key == 'paketadedi' && value == null),
+    ];
+    if (lines.isEmpty) throw StateError('Faturaya en az bir kalem ekleyin.');
+
+    final reservedNo = payload['sendNumber'] as String?;
+    final number = reservedNo ??
+        await FaturaService()
+            .getNewFaturaNo(token, series, year)
+            .timeout(const Duration(seconds: 8));
+    if (number.trim().isEmpty) throw StateError('Fatura numarası alınamadı.');
+    if (item.ownerScope != AuthorizationSession.instance.cacheScope) {
+      throw const YetkiHatasi();
+    }
+    payload['sendNumber'] = number;
+    payload['sendSeries'] = series;
+    payload['sendYear'] = year;
+    payload['sendElectronicType'] ??= header['ebelgetip'];
+    await _box.put(item.localId, jsonEncode(item.toJson()));
+    try {
+      final id = await service.saveWithItems(token, {
+        ...header,
+        'subeid': subeId,
+        'belgeseri': series,
+        'belgeyil': year,
+        'belgeno': number,
+        'belgeserino': '$series$year$number',
+        'gibbelgeno': '$series$year$number',
+        'ebelgetip': payload['sendElectronicType'] ?? header['ebelgetip'],
+        'faturahareket': lines,
+      });
+      if (id != null && item.ownerScope == AuthorizationSession.instance.cacheScope) {
+        await SatisFaturaFisHelper.koliAdetleriniKaydet(id, koli);
+      }
+    } on FaturaSaveRejected {
+      if (reservedNo == null) {
+        payload.remove('sendNumber');
+        payload.remove('sendSeries');
+        payload.remove('sendYear');
+        payload.remove('sendElectronicType');
+      }
+      rethrow;
     }
   }
 

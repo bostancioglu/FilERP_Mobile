@@ -1,3 +1,4 @@
+import '../theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 
 /// Visible, touch-friendly actions for the app's standard alert dialogs.
@@ -33,7 +34,7 @@ class ErpDialogAction extends StatelessWidget {
     final accent = destructive ? scheme.error : scheme.primary;
     final foreground = destructive ? scheme.onError : scheme.onPrimary;
     final shape =
-        RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
     final buttonStyle = (style ?? const ButtonStyle()).copyWith(
       minimumSize: const WidgetStatePropertyAll(Size(96, 44)),
       padding: const WidgetStatePropertyAll(
@@ -62,10 +63,12 @@ class ErpDialogAction extends StatelessWidget {
                 color: isSecondary ? scheme.onSurfaceVariant : foreground),
             textAlign: TextAlign.center)
         : child;
-    return isSecondary
-        ? OutlinedButton(
-            onPressed: onPressed, style: buttonStyle, child: content)
-        : FilledButton(
-            onPressed: onPressed, style: buttonStyle, child: content);
+    return ErpPress(
+        enabled: onPressed != null,
+        child: isSecondary
+            ? OutlinedButton(
+                onPressed: onPressed, style: buttonStyle, child: content)
+            : FilledButton(
+                onPressed: onPressed, style: buttonStyle, child: content));
   }
 }

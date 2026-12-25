@@ -12,6 +12,7 @@ import '../../models/entities/cari/cari_dto.dart';
 import '../../services/cari/cari_service.dart';
 import '../../helpers/ui_feedback.dart';
 import 'cari_ekle_page.dart';
+import 'ozel_hesap_kapatma_page.dart';
 
 class CariDetayPage extends StatefulWidget {
   final int cariId;
@@ -113,6 +114,26 @@ class _CariDetayPageState extends State<CariDetayPage> {
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 const SizedBox(height: 16),
+                if (cari!.Hesaptipi == 1)
+                  PermissionAction(
+                    modules: const [208],
+                    access: Access.read,
+                    child: Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.account_balance_wallet_outlined),
+                        title: const Text('Özel Hesap Kapatma'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          PermissionMaterialPageRoute(
+                            builder: (_) => OzelHesapKapatmaPage(
+                              cariId: widget.cariId,
+                              cariAdi: cari!.Ad ?? 'Cari',
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 _infoCard("Temel Bilgiler", Icons.badge_outlined, [
                   _row(Icons.tag_rounded, "Cari Kodu", cari!.Kod),
                   _row(Icons.business_outlined, "Cari Ünvan", cari!.Ad),

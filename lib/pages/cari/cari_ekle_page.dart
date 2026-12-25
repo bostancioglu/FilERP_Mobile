@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../../widgets/cari/cari_extra_sections.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -92,7 +93,7 @@ class _CariEklePageState extends State<CariEklePage>
   void initState() {
     super.initState();
     _extra.addListener(_extraChanged);
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 6, vsync: this, animationDuration: ErpMotion.tabDuration);
 
     if (isEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -877,7 +878,7 @@ class _CariEklePageState extends State<CariEklePage>
               child: GestureDetector(
                 onTap: () => setState(() => firmaTipi = opt.value),
                 child: AnimatedContainer(
-                  duration: Duration(milliseconds: 150),
+                  duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 150),
                   margin: EdgeInsets.only(right: opt.value < 3 ? 8 : 0),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   decoration: BoxDecoration(

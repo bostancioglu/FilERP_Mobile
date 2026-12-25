@@ -6,6 +6,29 @@ import '../plasiyer/plasiyer_dto.dart';
 import '../referans/referans_dto.dart';
 import 'dathareket_dto.dart';
 
+/// DAT liste yanıtında hareketler bulunmadığı için mobil araç işlemlerini
+/// belge açıklamasındaki kalıcı ön ek ile sınıflandırır.
+enum AracTransferTuru {
+  yukleme('[Araç Yükle]'),
+  bosaltma('[Araç Boşalt]');
+
+  final String onEk;
+  const AracTransferTuru(this.onEk);
+
+  static AracTransferTuru? aciklamadan(String? aciklama) =>
+      values.where((tur) => aciklama?.startsWith(tur.onEk) == true).firstOrNull;
+
+  String? notuAyir(String? aciklama) =>
+      aciklamadan(aciklama) == this
+          ? aciklama!.substring(onEk.length).trimLeft()
+          : aciklama;
+
+  String aciklamaOlustur(String? not) {
+    final metin = notuAyir(not)?.trim() ?? '';
+    return metin.isEmpty ? onEk : '$onEk $metin';
+  }
+}
+
 class DatDto {
   String? id;
 

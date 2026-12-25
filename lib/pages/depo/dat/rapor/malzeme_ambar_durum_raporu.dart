@@ -200,6 +200,7 @@ class _MalzemeAmbarDurumRaporuState extends State<MalzemeAmbarDurumRaporu> {
       final prefs = await SharedPreferences.getInstance();
       final kullaniciAdi = prefs.getString('kullanici_adi');
       final bytes = svc.buildAmbarDurumFisi(
+        firmaAdi: await svc.getFisFirmaAdi(),
         depoAd: _seciliDepo?.ad ?? 'Tümü',
         tarih1: _tarih1,
         tarih2: _tarih2,

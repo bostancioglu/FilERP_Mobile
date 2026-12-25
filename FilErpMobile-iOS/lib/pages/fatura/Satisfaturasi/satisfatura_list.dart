@@ -1,4 +1,5 @@
-import 'fatura_ekle_page.dart';
+import 'package:FilERP/widgets/erp_expand_card.dart';
+import 'satisfatura_detay_page.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/widgets/document_list_actions.dart';
 import 'package:FilERP/services/ebelge/portal_service.dart';
@@ -13,6 +14,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
 
 import '../../../models/entities/fatura/fatura_list_dto.dart';
+import '../../../models/entities/fatura/fatura_create_dto.dart';
+import '../../../services/cache/document_connection_error.dart';
+import '../../../services/fatura/satis_fatura_offline_service.dart';
+import '../../../services/offline/offline_service.dart';
 import '../../../services/fatura/fatura_service.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/response.dart';
@@ -32,13 +37,16 @@ class SatisFaturaListPage extends StatefulWidget {
 class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
   bool get _modern => ErpDesignStyle.modern(context);
   ColorScheme get _scheme => Theme.of(context).colorScheme;
-  Color get _primary => _scheme.onSurface;
   Color get _accent => _scheme.primary;
   Color get _surface => Theme.of(context).scaffoldBackgroundColor;
 
   final service = FaturaService();
   bool loading = false;
   bool _yetkiHatasi = false;
+  bool _serverUnavailable = false;
+  int _loadRevision = 0;
+  final _offline = OfflineService.instance;
+  List<OfflineQueueItem> _localDocuments = [];
   List<FaturaListDto> list = [];
   final TextEditingController searchCtrl = TextEditingController();
   int? belgeDurumFilter;
@@ -53,30 +61,134 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
   @override
   void initState() {
     super.initState();
+    _offline.datQueueChanges.addListener(_refreshLocalDocuments);
+    _offline.isOnline.addListener(_connectionChanged);
+    _offline.offlineMode.addListener(_connectionChanged);
+    _offline.isSyncing.addListener(_syncChanged);
+    _refreshLocalDocuments();
+    _offline.schedulePendingDocuments();
     load();
   }
 
   @override
   void dispose() {
     searchCtrl.dispose();
+    _offline.datQueueChanges.removeListener(_refreshLocalDocuments);
+    _offline.isOnline.removeListener(_connectionChanged);
+    _offline.offlineMode.removeListener(_connectionChanged);
+    _offline.isSyncing.removeListener(_syncChanged);
     super.dispose();
   }
 
-  Future<void> load() async {
-    setState(() => loading = true);
+  void _refreshLocalDocuments() {
+    if (mounted)
+      setState(() {
+        _localDocuments =
+            _offline.getLocalDocuments(SatisFaturaOfflineService.queueType);
+      });
+  }
+
+  void _connectionChanged() => load();
+
+  void _syncChanged() {
+    if (!_offline.isSyncing.value && !_offline.useOfflineData) load();
+  }
+
+  /// [quiet] keeps the current rows on screen until the new ones arrive.
+  Future<void> load({bool quiet = false}) async {
+    if (!mounted) return;
+    final revision = ++_loadRevision;
+    final offline = _offline.useOfflineData;
+    setState(() {
+      loading = !offline && !(quiet && list.isNotEmpty);
+      _yetkiHatasi = false;
+      _serverUnavailable = offline;
+      if (offline) list = [];
+    });
+    if (offline) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      list = await service.getSatisFaturaList(token);
+      final rows = await service
+          .getSatisFaturaList(token)
+          .timeout(const Duration(seconds: 8));
+      if (mounted && revision == _loadRevision) list = rows;
     } catch (e) {
+      if (!mounted || revision != _loadRevision) return;
       if (e is YetkiHatasi) {
-        if (mounted) setState(() => _yetkiHatasi = true);
+        _yetkiHatasi = true;
+      } else if (isDocumentConnectionError(e)) {
+        _serverUnavailable = true;
+        list = [];
       } else {
-        if (mounted) UiFeedback.showException(context, e);
+        UiFeedback.showException(context, e);
       }
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && revision == _loadRevision) setState(() => loading = false);
     }
+  }
+
+  Future<void> _openEditor(FaturaEklePage page) async {
+    await Navigator.push(
+        context, PermissionMaterialPageRoute(builder: (_) => page));
+    if (mounted) await load();
+  }
+
+  Widget _localCard(OfflineQueueItem item) {
+    final fatura = item.payload['header'] as Map;
+    final cari = item.payload['cari'] as Map?;
+    final number = fatura['belgeno'] as String? ?? 'Satış Faturası';
+    final sending = _offline.isSending(item);
+    final status = sending
+        ? 'Gönderiliyor'
+        : switch (item.status) {
+            'draft' => 'Çevrim dışı taslak',
+            'error' => 'Gönderilemedi',
+            _ => 'Gönderim bekliyor',
+          };
+    void open() => _openEditor(FaturaEklePage(queueItem: item));
+    return InvoiceDocumentCard(
+      number: number,
+      date: fmtDate(DateTime.tryParse(fatura['tarih']?.toString() ?? '')),
+      customer: cari?['Ad'] as String? ?? 'Cari bilgisi yok',
+      customerCode: cari?['Kod'] as String? ?? '',
+      amount:
+          '${moneyFmt.format((fatura['doviztoplam'] ?? fatura['geneltoplam'] ?? 0) as num)} '
+          '${ParaBirimiHelper.sembolById(fatura['dovizid'] as int?)}',
+      status: status,
+      statusColor: item.status == 'error' ? _scheme.error : _accent,
+      icon: Icons.cloud_off_outlined,
+      note: item.errorMessage ?? fatura['aciklama'] as String?,
+      onTap: sending ? null : open,
+      action: sending
+          ? null
+          : PopupMenuButton<String>(
+              tooltip: 'Yerel fatura işlemleri',
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'edit', child: Text('Düzenle')),
+                if (!_offline.useOfflineData && item.status != 'draft')
+                  const PopupMenuItem(
+                      value: 'send', child: Text('Şimdi Gönder')),
+                const PopupMenuItem(value: 'delete', child: Text('Sil')),
+              ],
+              onSelected: (action) async {
+                if (action == 'edit') {
+                  open();
+                } else if (action == 'send') {
+                  await _offline.retryItem(item.localId);
+                } else {
+                  final confirm = await UiFeedback.confirm(context,
+                      title: 'Yerel Faturayı Sil',
+                      message: '$number cihazdan silinecek. Emin misiniz?',
+                      confirmLabel: 'Sil',
+                      destructive: true);
+                  if (!confirm || !mounted) return;
+                  await _offline.deleteItem(item.localId);
+                  if (mounted) await load();
+                }
+              },
+            ),
+    );
   }
 
   String fmtDate(DateTime? d) {
@@ -127,21 +239,32 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
                 _buildSearchBar(),
                 _buildSummaryBar(),
                 Expanded(
-                  child: loading
+                  child: loading && _localDocuments.isEmpty
                       ? const Center(child: CircularProgressIndicator())
-                      : RefreshIndicator(
-                          onRefresh: load,
-                          color: _accent,
-                          child: filteredList.isEmpty
-                              ? _buildEmpty()
-                              : ListView.builder(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(12, 4, 12, 100),
-                                  itemCount: filteredList.length,
-                                  itemBuilder: (_, i) =>
-                                      _buildCard(filteredList[i]),
-                                ),
-                        ),
+                      : !_serverUnavailable &&
+                              filteredList.isEmpty &&
+                              _localDocuments.isEmpty
+                          ? _buildEmpty()
+                          : RefreshIndicator(
+                              onRefresh: load,
+                              color: _accent,
+                              child: ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                padding:
+                                    const EdgeInsets.fromLTRB(12, 4, 12, 100),
+                                children: [
+                                  if (_serverUnavailable)
+                                    const ListTile(
+                                      leading: Icon(Icons.cloud_off_outlined),
+                                      title: Text('Çevrim dışısınız.'),
+                                      subtitle: Text(
+                                          'Sunucudaki faturalar şu anda alınamıyor.'),
+                                    ),
+                                  ..._localDocuments.map(_localCard),
+                                  ...filteredList.map(_buildCard),
+                                ],
+                              ),
+                            ),
                 ),
               ],
             ),
@@ -149,14 +272,7 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
           modules: [301],
           access: Access.create,
           child: FloatingActionButton.extended(
-            onPressed: () async {
-              final result = await Navigator.push(
-                context,
-                PermissionMaterialPageRoute(
-                    builder: (_) => const FaturaEklePage()),
-              );
-              if (result != null) load();
-            },
+            onPressed: () => _openEditor(const FaturaEklePage()),
             backgroundColor: _accent,
             foregroundColor: Theme.of(context).colorScheme.onPrimary,
             icon: const Icon(Icons.add),
@@ -235,27 +351,30 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
     final toplam = isDoviz
         ? (f.dovizToplam ?? f.sonGenelToplam ?? f.genelToplam ?? 0)
         : (f.sonGenelToplam ?? f.genelToplam ?? 0);
-    return InvoiceDocumentCard(
-      number: f.belgeserino ?? '-',
-      date: fmtDate(f.tarih),
-      customer: f.cari?.Ad ?? 'Cari bilgisi yok',
-      customerCode: f.cari?.Kod ?? '',
-      amount:
-          '${moneyFmt.format(toplam)} ${ParaBirimiHelper.sembolById(f.dovizId)}',
-      status: BelgeDurumHelper.adById(f.belgedurum),
-      statusColor: BelgeDurumHelper.renkById(f.belgedurum),
-      icon: Icons.receipt_long_outlined,
-      note: f.aciklama,
-      electronicStatus: (f.efaturadurum ?? 0) > 0
-          ? StokHareketCouples.efaturaDurumAdi(f.efaturadurum)
-          : null,
-      action: _belgeIslemleri(f),
-      onTap: () async {
-        final result = await Navigator.pushNamed(context, '/satis-fatura-detay',
-            arguments: f.id);
-        if (result != null && mounted) load();
-      },
-    );
+    return ErpExpandCard(
+        key: f.id == null ? null : ValueKey('fatura-${f.id}'),
+        settings: RouteSettings(name: '/satis-fatura-detay', arguments: f.id),
+        page: (_) => const SatisFaturaDetayPage(),
+        margin: EdgeInsets.only(bottom: _modern ? 10 : 8),
+        radius: _modern ? 18 : 14,
+        onClosed: () => load(quiet: true),
+        card: (_, open) => InvoiceDocumentCard(
+              number: f.belgeserino ?? '-',
+              date: fmtDate(f.tarih),
+              customer: f.cari?.Ad ?? 'Cari bilgisi yok',
+              customerCode: f.cari?.Kod ?? '',
+              amount:
+                  '${moneyFmt.format(toplam)} ${ParaBirimiHelper.sembolById(f.dovizId)}',
+              status: BelgeDurumHelper.adById(f.belgedurum),
+              statusColor: BelgeDurumHelper.renkById(f.belgedurum),
+              icon: Icons.receipt_long_outlined,
+              note: f.aciklama,
+              electronicStatus: (f.efaturadurum ?? 0) > 0
+                  ? StokHareketCouples.efaturaDurumAdi(f.efaturadurum)
+                  : null,
+              action: _belgeIslemleri(f),
+              onTap: open,
+            ));
   }
 
   Widget _belgeIslemleri(FaturaListDto f) => DocumentListActions(
@@ -271,11 +390,20 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
       onDelete: () => _sil(f));
 
   Future<void> _duzenle(FaturaListDto f) async {
-    final changed = await Navigator.push(
-        context,
-        PermissionMaterialPageRoute(
-            builder: (_) => FaturaEklePage(faturaId: f.id)));
-    if (changed == true && mounted) await load();
+    if (f.id == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final detay = await service.getFaturaDetay(
+          prefs.getString('token_final') ?? '', f.id!);
+      if (!mounted) return;
+      await _openEditor(FaturaEklePage(
+        faturaId: f.id,
+        mevcutFatura: FaturaCreateDto.fromFaturaDto(detay),
+        mevcutKalemler: detay.faturahareket,
+      ));
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    }
   }
 
   Future<void> _sil(FaturaListDto f) async {

@@ -31,9 +31,6 @@ void _git(BuildContext context, Widget sayfa) =>
 // ═══════════════════════════════════════════════════════════════════════════
 // 2 • Cari Borç / Alacak
 // ═══════════════════════════════════════════════════════════════════════════
-// Tarih aralığı verilirse VW_Carihareket/Filter sonucu cariye göre toplanır (dönem borç/alacak).
-// Tarih verilmezse güncel bakiye hazır view'lardan alınır (çok daha hızlı):
-//   TL → VW_Cariborcalacaktry, döviz → VW_Cariborcalacakdoviz.
 Future<RaporSonuc> _cariBorcAlacak(RaporFiltre f) async {
   const kolonlar = [
     RaporKolon('Cari Kod', baslikKolonu: true),
@@ -46,55 +43,37 @@ Future<RaporSonuc> _cariBorcAlacak(RaporFiltre f) async {
 
   final dovizli = _dovizli(f);
   final para = f.doviz == null ? 'TL' : (f.doviz!.Birim ?? '');
-  final tarihli = f.tarih1 != null || f.tarih2 != null;
+  final kayitlar = await RaporApi.post(
+    'VW_Carihareket/Filter',
+    RaporApi.filtre(
+      tarih1: f.tarih1,
+      tarih2: f.tarih2,
+      cariid: f.cari?.Id,
+      dovizid: f.doviz?.Id,
+    ),
+    movementFilter: false,
+  );
 
-  // (cariId, kod, isim, borç, alacak)
-  final satirlar =
-      <({int? id, String kod, String isim, double borc, double alacak})>[];
-
-  if (!tarihli) {
-    final kayitlar = dovizli
-        ? await RaporApi.post('VW_Cariborcalacakdoviz/Query',
-            RaporApi.filtre(cariid: f.cari?.Id, dovizid: f.doviz!.Id))
-        : await RaporApi.post(
-            'VW_Cariborcalacaktry/Query', RaporApi.filtre(cariid: f.cari?.Id));
-    for (final r in kayitlar) {
-      satirlar.add((
-        id: r.i('cariid'),
-        kod: r.s('carikod'),
-        isim: r.s('cariisim'),
-        borc: dovizli ? r.d('borcdoviz') : r.d('borc'),
-        alacak: dovizli ? r.d('alacakdoviz') : r.d('alacak'),
-      ));
-    }
-  } else {
-    final kayitlar = await RaporApi.post(
-      'VW_Carihareket/Filter',
-      RaporApi.filtre(
-          tarih1: f.tarih1,
-          tarih2: f.tarih2,
-          cariid: f.cari?.Id,
-          dovizid: f.doviz?.Id),
+  final grup = <String,
+      ({int? id, String kod, String isim, double borc, double alacak})>{};
+  for (final r in kayitlar) {
+    final id = r.i('Cariid');
+    final kod = r.s('Carikod').trim();
+    if (id == null && kod.isEmpty) continue;
+    final anahtar = kod.isNotEmpty ? kod.toUpperCase() : '$id';
+    final onceki = grup[anahtar];
+    final borc = dovizli ? r.d('Dovizborctutar') : r.d('Borctutar');
+    final alacak = dovizli ? r.d('Dovizalacaktutar') : r.d('Alacaktutar');
+    grup[anahtar] = (
+      id: onceki?.id ?? id,
+      kod: onceki?.kod ?? kod,
+      isim: onceki?.isim ?? r.s('Cariisim'),
+      borc: (onceki?.borc ?? 0) + borc,
+      alacak: (onceki?.alacak ?? 0) + alacak,
     );
-    final grup = <String,
-        ({int? id, String kod, String isim, double borc, double alacak})>{};
-    for (final r in kayitlar) {
-      final anahtar = '${r.i('cariid') ?? r.s('carikod')}';
-      final onceki = grup[anahtar];
-      final borc = dovizli ? r.d('dovizborctutar') : r.d('borctutar');
-      final alacak = dovizli ? r.d('dovizalacaktutar') : r.d('alacaktutar');
-      grup[anahtar] = (
-        id: r.i('cariid'),
-        kod: onceki?.kod ?? r.s('carikod'),
-        isim: onceki?.isim ?? r.s('cariisim'),
-        borc: (onceki?.borc ?? 0) + borc,
-        alacak: (onceki?.alacak ?? 0) + alacak,
-      );
-    }
-    satirlar.addAll(grup.values);
   }
 
-  var liste = satirlar;
+  var liste = grup.values.toList();
   if (f.anahtar)
     liste = liste.where((s) => (s.borc - s.alacak).abs() >= 0.005).toList();
   liste.sort((a, b) => a.kod.compareTo(b.kod));
@@ -110,8 +89,8 @@ Future<RaporSonuc> _cariBorcAlacak(RaporFiltre f) async {
                   CariHareketRaporu(
                     baslangicCari:
                         CariDtoLite(Id: s.id, Kod: s.kod, Ad: s.isim),
-                    baslangicTarih1: f.tarih1 ?? DateTime(2000, 1, 1),
-                    baslangicTarih2: f.tarih2 ?? DateTime.now(),
+                    baslangicTarih1: f.tarih1,
+                    baslangicTarih2: f.tarih2,
                     baslangicDoviz: f.doviz,
                   ),
                 ),
@@ -132,9 +111,8 @@ final cariBorcAlacakTanim = RaporTanim(
     RaporFiltreTuru.anahtar
   ],
   anahtarEtiketi: 'Bakiyesi sıfır olanları gizle',
-  anahtarVarsayilan: true,
-  getir:
-      _cariBorcAlacak, // tarih varsayılanı bugün; güncel bakiye için filtreden tarihler temizlenir
+  tarihVarsayilan: false,
+  getir: _cariBorcAlacak,
 );
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -197,6 +175,69 @@ final stokBakiyeTanim = RaporTanim(
   anahtarVarsayilan: true,
   tarihVarsayilan: false,
   getir: _stokBakiye,
+);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 13 • Stok Sayım Fark Raporu
+// ═══════════════════════════════════════════════════════════════════════════
+Future<RaporSonuc> _stokSayimFark(RaporFiltre f) async {
+  const kolonlar = [
+    RaporKolon('Stok Kodu', baslikKolonu: true),
+    RaporKolon('Stok Adı', baslikKolonu: true),
+    RaporKolon('Sayım Tarihi', tip: RaporKolonTipi.tarih),
+    RaporKolon('Stok Özellik'),
+    RaporKolon('Proje'),
+    RaporKolon('Ölçü Birimi'),
+    RaporKolon('Depo'),
+    RaporKolon('Depo Adresi'),
+    RaporKolon('Giriş', tip: RaporKolonTipi.miktar, toplamla: true),
+    RaporKolon('Çıkış', tip: RaporKolonTipi.miktar, toplamla: true),
+    RaporKolon('Bakiye', tip: RaporKolonTipi.miktar, toplamla: true),
+    RaporKolon('Sayım', tip: RaporKolonTipi.miktar, toplamla: true),
+    RaporKolon('Fark', tip: RaporKolonTipi.miktar, toplamla: true),
+    RaporKolon('Birim Maliyet', tip: RaporKolonTipi.tutar, toplamla: true),
+    RaporKolon('Fark Maliyeti', tip: RaporKolonTipi.tutar, toplamla: true),
+  ];
+  final proje = f.proje?.id;
+  final liste = await RaporApi.get(proje == null
+      ? 'VW_Stoksayimfark'
+      : 'VW_Stoksayimfark/ByProjeid/$proje');
+  liste.sort((a, b) {
+    final c = (b.t('Sayimtarihi') ?? DateTime(2000))
+        .compareTo(a.t('Sayimtarihi') ?? DateTime(2000));
+    return c != 0 ? c : a.s('Stokkodu').compareTo(b.s('Stokkodu'));
+  });
+  return RaporSonuc(kolonlar, [
+    for (final r in liste)
+      RaporSatir([
+        r.s('Stokkodu'),
+        r.s('Stokadi'),
+        r.t('Sayimtarihi'),
+        r.s('Stokozellikad'),
+        rapKodAd(r.s('Projekodu'), r.s('Projeadi')),
+        r.s('Temelolcubrad'),
+        rapKodAd(r.s('Depokodu'), r.s('Depoadi')),
+        rapKodAd(r.s('Depoadreskod'), r.s('Depoadresad')),
+        r.d('Girismiktar'),
+        r.d('Cikismiktar'),
+        r.d('Bakiyemiktar'),
+        r.d('Sayimmiktar'),
+        r.d('Farkmiktar'),
+        r.d('Brimmaliyet'),
+        r.d('Sayimfarkmaliyeti'),
+      ]),
+  ]);
+}
+
+final stokSayimFarkTanim = RaporTanim(
+  no: '13',
+  baslik: 'Stok Sayım Fark Raporu',
+  aciklama: 'Sayılan miktarın bakiyeden farkı ve maliyeti',
+  ikon: Icons.fact_check_outlined,
+  renk: const Color(0xFFF59E0B),
+  filtreler: const [RaporFiltreTuru.proje],
+  tarihVarsayilan: false,
+  getir: _stokSayimFark,
 );
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -30,6 +30,9 @@ class DathareketDto {
   String? giriscikis;
   double? miktar;
   double? miktar2;
+  int? paketadedi;
+  int get barkodAdedi => paketadedi ?? 0;
+  set barkodAdedi(int adet) => paketadedi = adet;
   String? aciklama;
 
   FirmaDto?     firma;
@@ -57,6 +60,7 @@ class DathareketDto {
     gidecegidepoadresid   = json['Gidecegidepoadresid']?.toString();
     datid                 = json['Datid']?.toString();
     stokid                = json['Stokid'];
+    paketadedi = ((json['Paketadedi'] ?? json['BarkodAdedi']) as num?)?.toInt();
     stokozelliksabitid    = json['Stokozelliksabitid'];
     olcubrid              = json['Olcubrid'];
     projeid               = json['Projeid'];

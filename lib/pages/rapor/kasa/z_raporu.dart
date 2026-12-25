@@ -179,6 +179,7 @@ class _ZRaporuPageState extends State<ZRaporuPage> {
       final prefs = await SharedPreferences.getInstance();
       final kullaniciAdi = prefs.getString('kullanici_adi');
       final bytes = svc.buildZRaporuFisi(
+        firmaAdi: await svc.getFisFirmaAdi(),
         kasaAd: _seciliKasa?.Ad ?? '-',
         tarih1: _tarih1,
         tarih2: _tarih2,

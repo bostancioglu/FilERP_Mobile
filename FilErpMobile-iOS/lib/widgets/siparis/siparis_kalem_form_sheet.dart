@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../document_line_extras.dart';
 import '../../services/siparis/order_link_service.dart';
 import '../../models/entities/siparis/siparis_dto.dart';
@@ -844,7 +845,7 @@ class _SiparisKalemFormState extends State<_SiparisKalemForm> {
                   color: _scheme.onSurfaceVariant,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1)),
-          Text("${NumberFormatHelper.format(k.tutar ?? 0)} ₺",
+          ErpTotal(k.tutar ?? 0, (v) => '${NumberFormatHelper.format(v)} ₺',
               style: TextStyle(
                   fontFamily: 'Roboto',
                   color: _scheme.onSurface,

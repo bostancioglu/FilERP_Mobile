@@ -11,6 +11,7 @@ import '../../../models/entities/cari/cari_dto_lite.dart';
 import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/helper/doviz_dto.dart';
 import '../../../services/helper/doviz_service.dart';
+import '../../../services/auth/authorization_session.dart';
 import '../../../services/rapor/rapor_service.dart';
 import '../../../services/rapor/rapor_aktar_service.dart';
 import '../../../services/cari/cari_service.dart';
@@ -63,8 +64,8 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   ProjeDto? _seciliProje;
   DovizDto? _seciliDoviz;
   List<DovizDto> _dovizler = [];
-  late DateTime _tarih1;
-  late DateTime _tarih2;
+  DateTime? _tarih1;
+  DateTime? _tarih2;
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
   final _moneyFmt = NumberFormat('#,##0.00', 'tr_TR');
@@ -72,12 +73,8 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    final bugun = DateTime(now.year, now.month, now.day);
-    // Varsayılan tarih aralığı günün tarihi (başka rapordan detay olarak açılmışsa gelen aralık kullanılır)
-    _tarih1 = widget.baslangicTarih1 ?? bugun;
-    _tarih2 = widget.baslangicTarih2 ??
-        (widget.baslangicTarih1 == null ? bugun : now);
+    _tarih1 = widget.baslangicTarih1;
+    _tarih2 = widget.baslangicTarih2;
     _seciliCari = widget.baslangicCari;
     _seciliDoviz = widget.baslangicDoviz;
     _loadLookups().then((_) {
@@ -115,6 +112,8 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   Future<void> _sorgula() async {
     setState(() => _querying = true);
     try {
+      final session = AuthorizationSession.instance;
+      final revision = session.revision;
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       final data = await _svc.getCariHareket(token,
@@ -125,7 +124,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
           dovizid: _seciliDoviz?.Id);
       if (mounted)
         setState(() {
-          _data = data;
+          _data = session.revision == revision ? data : [];
           _querying = false;
         });
     } catch (e) {
@@ -137,7 +136,19 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   }
 
   bool get _herhangiFiltre =>
-      _seciliCari != null || _seciliProje != null || _seciliDoviz != null;
+      _seciliCari != null ||
+      _seciliProje != null ||
+      _seciliDoviz != null ||
+      _tarih1 != null ||
+      _tarih2 != null;
+
+  String get _tarihOzeti {
+    final ilk = _tarih1;
+    final son = _tarih2;
+    if (ilk == null && son == null) return 'Tüm tarihler';
+    return "${ilk == null ? 'Başlangıç' : _dateFmt.format(ilk)} - "
+        "${son == null ? 'Tüm zamanlar' : _dateFmt.format(son)}";
+  }
 
   void _showFiltreSheet() {
     showModalBottomSheet(
@@ -173,6 +184,8 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                       _seciliCari = null;
                       _seciliProje = null;
                       _seciliDoviz = null;
+                      _tarih1 = null;
+                      _tarih2 = null;
                     });
                     setSheetState(() {});
                   },
@@ -200,7 +213,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
             ]),
             SizedBox(height: 12),
             _sheetSecici(
-              label: "Cari *",
+              label: "Cari",
               value: _seciliCari != null
                   ? "${_seciliCari!.Kod ?? ''} - ${_seciliCari!.Ad ?? ''}"
                   : null,
@@ -457,14 +470,13 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                     Icon(Icons.date_range_rounded,
                         size: 15, color: _scheme.onSurfaceVariant),
                     SizedBox(width: 6),
-                    Text(
-                        "${DateFormat('dd.MM.yyyy').format(_tarih1)}  -  ${DateFormat('dd.MM.yyyy').format(_tarih2)}",
-                        style: TextStyle(
-                            fontFamily: 'Roboto',
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: _scheme.onSurface)),
-                    Spacer(),
+                    Expanded(
+                      child: Text(_tarihOzeti,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: _scheme.onSurface)),
+                    ),
                     if (_seciliCari != null)
                       Text(_seciliCari!.Kod ?? '',
                           style: TextStyle(
@@ -831,7 +843,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                 fontWeight: FontWeight.w500)),
         SizedBox(height: 8),
         Text(
-            "${DateFormat('dd.MM.yyyy').format(_tarih1)} - ${DateFormat('dd.MM.yyyy').format(_tarih2)}",
+            _tarihOzeti,
             style: TextStyle(
                 fontFamily: 'Roboto',
                 color: _scheme.onSurfaceVariant,
@@ -854,12 +866,12 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
 
   // ─── YARDIMCI WİDGETLER ──────────────────────────────────
   Widget _tarihSecici(
-      String label, DateTime tarih, Function(DateTime) onChanged) {
+      String label, DateTime? tarih, ValueChanged<DateTime> onChanged) {
     return InkWell(
       onTap: () async {
         final d = await showDatePicker(
             context: context,
-            initialDate: tarih,
+            initialDate: tarih ?? DateTime.now(),
             firstDate: DateTime(2000),
             lastDate: DateTime(2100));
         if (d != null) onChanged(d);
@@ -881,7 +893,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                     fontSize: 9,
                     color: _scheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600)),
-            Text(DateFormat('dd.MM.yyyy').format(tarih),
+            Text(tarih == null ? 'Seçiniz' : _dateFmt.format(tarih),
                 style: TextStyle(
                     fontFamily: 'Roboto',
                     fontSize: 12,

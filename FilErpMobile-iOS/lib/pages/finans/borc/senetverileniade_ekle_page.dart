@@ -1,3 +1,5 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
@@ -127,7 +129,7 @@ class _SenetverileniadeEklePageState extends State<SenetverileniadeEklePage> {
     final raw = _belgeNoCtrl.text.trim();
     if (raw.isEmpty) return;
     final n = int.tryParse(raw.replaceAll(RegExp(r'[^\d]'), ''));
-    if (n != null) _belgeNoCtrl.text = n.toString().padLeft(8, '0');
+    if (n != null) _belgeNoCtrl.text = n.toString().padLeft(9, '0');
   }
 
   Future<void> _fetchBelgeNo() async {
@@ -167,7 +169,7 @@ class _SenetverileniadeEklePageState extends State<SenetverileniadeEklePage> {
         ..cariid = _seciliCari!.Id
         ..belgeseri = _seciliSeri
         ..belgeyil = _seciliYil
-        ..belgeno = _belgeNoCtrl.text.trim()
+        ..belgeno = belgeNoTamamla(_belgeNoCtrl.text)
         ..belgeserino = '${_seciliSeri ?? ''}$_seciliYil'
         ..belgeturu = BelgeTuruCouples.senetBorcIade
         ..tarih = _parseDate(_tarihCtrl.text)
@@ -400,6 +402,9 @@ class _SenetverileniadeEklePageState extends State<SenetverileniadeEklePage> {
 
   // ── Phase 2: Senet Seçimi ───────────────────────────────────────────────
   Widget _buildPhase2() => DefaultTabController(
+        animationDuration: ErpMotion.reduced(context)
+                  ? Duration.zero
+                  : kTabScrollDuration,
         length: 2,
         child: Column(children: [
           _buildOzetBar(),
@@ -475,7 +480,7 @@ class _SenetverileniadeEklePageState extends State<SenetverileniadeEklePage> {
                       color: _scheme.onSurfaceVariant)),
             ]),
           ),
-          Text(_moneyFmt.format(_toplamTutar),
+          ErpTotal(_toplamTutar, _moneyFmt.format,
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 16,

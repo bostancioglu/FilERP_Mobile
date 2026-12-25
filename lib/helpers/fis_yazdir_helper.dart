@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/yazici/bluetooth_print_service.dart';
 import '../services/yazici/yazici_sablon_service.dart';
+import '../services/yazici/thermal_receipt_raster.dart';
 import '../widgets/fis_onizleme_page.dart';
 
 /// Fişleri önce ekranda gösterip, "Yazdır" denince termal yazıcıya gönderen ortak yardımcı.
@@ -16,9 +17,8 @@ class FisYazdirHelper {
   static Future<String?> kullaniciAdi() async =>
       (await SharedPreferences.getInstance()).getString('kullanici_adi');
 
-  /// Yazıcıya bağlanır (gerekirse) ve [bytes]'ı gönderir.
-  /// Başarılıysa null, değilse kullanıcıya gösterilecek hata mesajını döndürür.
-  static Future<String?> baglanVeYazdir(List<int> bytes) async {
+  static Future<String?> baglanVeGonder(
+      Future<bool> Function(BluetoothPrintService) gonder) async {
     try {
       final svc = BluetoothPrintService.instance;
       var bagli = await svc.isConnected;
@@ -30,27 +30,41 @@ class FisYazdirHelper {
         bagli = await svc.connect(mac);
         if (!bagli) return 'Yazıcıya bağlanılamadı.';
       }
-      final ok = await svc.printBytes(bytes);
+      final ok = await gonder(svc);
       return ok ? null : 'Yazdırma başarısız.';
     } catch (e) {
       return 'Yazdırma hatası: $e';
     }
   }
 
-  /// [satirlar] fişini ekranda gösterir; yazdırma kullanıcı "Yazdır"a basınca yapılır.
-  /// Yazıcı uzakta / kapalı olsa bile fiş ekranda kalır.
-  static Future<void> onizleVeYazdir(
+  static Future<bool> metinOnizleVeYazdir(
     BuildContext context, {
     required String baslik,
-    required List<FisSatir> satirlar,
-    required int satirGenisligi,
+    required List<String> Function(int columns) satirlariOlustur,
+    bool kaydetSecenegi = false,
   }) async {
-    if (!context.mounted) return;
-    await showFisOnizleme(
-      context,
-      baslik: baslik,
-      satirlar: FisSatir.onizleme(satirlar, satirGenisligi),
-      yazdir: () => baglanVeYazdir(BluetoothPrintService.instance.buildSatirlarFisi(satirlar)),
-    );
+    final svc = BluetoothPrintService.instance;
+    final language = await svc.getPrinterLanguage();
+    final paperWidth = await YaziciSablonService.instance.getKagitEni();
+    final configuredWidth = await satirGenisligi();
+    final maxWidth = language == BluetoothPrinterLanguage.tspl
+        ? YaziciSablonService.maxSatirGenisligi(paperWidth, language)
+        : paperWidth < 80 ? 32 : 48;
+    final columns = configuredWidth.clamp(20, maxWidth);
+    final lines = wrapThermalReceiptLines(satirlariOlustur(columns), columns);
+    if (!context.mounted) return false;
+    return await showFisOnizleme(
+          context,
+          baslik: baslik,
+          satirlar: lines,
+          kaydetSecenegi: kaydetSecenegi,
+          yazdir: () => baglanVeGonder((printer) => printer.printReceiptPreview(
+                lines,
+                language: language,
+                paperWidthMm: paperWidth,
+                columns: columns,
+              )),
+        ) ??
+        false;
   }
 }

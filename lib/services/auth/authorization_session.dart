@@ -19,11 +19,15 @@ class AuthorizationSession extends ChangeNotifier {
   bool get isAdmin => signedIn && _isAdmin;
   String? _environment;
   String _account = '';
+  String _userName = '';
+  String get userName => signedIn ? _userName : '';
   int revision = 0;
   String? activeToken;
   UserParameters _parameters = const UserParameters();
   bool get automaticElectronicSend =>
       signedIn && _parameters.automaticElectronicSend;
+  bool get satisFiyatiLimitiUygula =>
+      signedIn && _parameters.satisFiyatiLimitiUygula;
   String? get cacheScope => signedIn && _account.isNotEmpty
       ? '$_environment:$_account:$companyId:$branchId'
       : null;
@@ -94,7 +98,13 @@ class AuthorizationSession extends ChangeNotifier {
         environment: envelope['environment'] as String,
         account: '${envelope['firm']}:${envelope['user']}',
         token: prefs.getString('token_final'),
-        isAdmin: envelope['admin'] == true);
+        isAdmin: envelope['admin'] == true,
+        userName: _displayUser(envelope));
+  }
+
+  static String _displayUser(Map envelope) {
+    final display = envelope['display'];
+    return display is Map ? '${display['user'] ?? ''}' : '';
   }
 
   Future<Map<String, dynamic>> loginEnvelope() async {
@@ -123,7 +133,8 @@ class AuthorizationSession extends ChangeNotifier {
       required String environment,
       String account = '',
       String? token,
-      bool isAdmin = false}) {
+      bool isAdmin = false,
+      String userName = ''}) {
     final permissions = <int, YetkiDto>{};
     for (final raw in rows) {
       final row = YetkiDto.fromJson(Map<String, dynamic>.from(raw));
@@ -138,6 +149,7 @@ class AuthorizationSession extends ChangeNotifier {
     companyId = company;
     _environment = environment;
     _account = account;
+    _userName = userName;
     activeToken = token;
     _parameters = UserParameters.fromToken(token);
     _ready = true;
@@ -162,7 +174,8 @@ class AuthorizationSession extends ChangeNotifier {
           environment: data['environment'] as String,
           account: '${data['firm']}:${data['user']}',
           token: prefs.getString('token_final'),
-          isAdmin: data['admin'] == true);
+          isAdmin: data['admin'] == true,
+          userName: _displayUser(data));
     } catch (_) {
       reset();
     }
@@ -175,6 +188,7 @@ class AuthorizationSession extends ChangeNotifier {
     _environment = null;
     _ready = false;
     _account = '';
+    _userName = '';
     activeToken = null;
     _parameters = const UserParameters();
     revision++;

@@ -48,6 +48,7 @@ final orders = List.generate(
     2,
     (i) => {
           'Id': 'order-${i + 1}',
+          'Kayityapankulid': 17,
           'Cariid': i + 1,
           'Cari': customers[i],
           'Belgeserino': 'SP202600000000${i + 1}',
@@ -88,7 +89,8 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({'token_final': 'preview'});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          SharedPreferences.setMockInitialValues({'token_final': 'fixture.$claims.signature'});
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -179,6 +181,8 @@ void main() {
                   tester.view.physicalSize = const Size(320, 740);
                   await tester.pumpAndSettle();
                   expect(tester.takeException(), isNull);
+                  await tester.ensureVisible(find.byTooltip('Kapat'));
+                  await tester.pumpAndSettle();
                   await tester.tap(find.byTooltip('Kapat'));
                   await tester.pumpAndSettle();
                 }

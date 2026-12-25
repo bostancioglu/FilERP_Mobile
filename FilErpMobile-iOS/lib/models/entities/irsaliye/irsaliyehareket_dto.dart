@@ -23,6 +23,7 @@ class IrsaliyehareketDto {
   int? depoid;
   String? depoadresid;
   int? stokid;
+  int? paketadedi;
   int? stokozelliksabitid;
   int? olcubrid;
   int? olcubr2id;
@@ -119,6 +120,7 @@ class IrsaliyehareketDto {
     ..depoid = depoid
     ..depoadresid = depoadresid
     ..stokid = stokid
+    ..paketadedi = paketadedi
     ..stokozelliksabitid = stokozelliksabitid
     ..olcubrid = olcubrid
     ..olcubr2id = olcubr2id
@@ -207,6 +209,7 @@ class IrsaliyehareketDto {
         "stokadiaciklama": stokadiaciklama,
         "projeid": projeid,
         "miktar": miktar,
+        if (paketadedi != null) "paketadedi": paketadedi,
         "miktar2": miktar2,
         "fiyat": fiyat ?? 0,
         "dovizfiyat": dovizfiyat,
@@ -256,6 +259,7 @@ class IrsaliyehareketDto {
     depoid = json["Depoid"];
     depoadresid = json["Depoadresid"]?.toString();
     stokid = json["Stokid"];
+    paketadedi = (json["Paketadedi"] as num?)?.toInt();
     stokozelliksabitid = json["Stokozelliksabitid"];
     olcubrid = json["Olcubrid"];
     olcubr2id = json["Olcubr2id"];

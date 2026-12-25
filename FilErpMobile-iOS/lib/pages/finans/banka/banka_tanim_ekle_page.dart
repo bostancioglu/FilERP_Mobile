@@ -1,3 +1,4 @@
+import 'package:FilERP/widgets/erp_save_progress.dart';
 import '../../../widgets/finance_extra_fields.dart';
 import '../../../widgets/erp_record_fields.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -76,6 +77,7 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
   bool _ortakkoduvar = false;
   bool _loading = true;
   bool _saving = false;
+  String? _savedLabel;
 
   static bool _birimTL(String? birim) {
     final b = (birim ?? '').trim().toUpperCase();
@@ -193,7 +195,10 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
       return;
     }
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _savedLabel = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
@@ -230,7 +235,8 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
           'body': dto.toJson(),
         });
         if (!mounted) return;
-        UiFeedback.showSuccess(
+        setState(() => _savedLabel = 'Cihaza kaydedildi');
+        await UiFeedback.showSuccess(
           context,
           internetYok
               ? 'İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek'
@@ -247,7 +253,8 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
         await svc.create(token, dto);
       }
       if (!mounted) return;
-      UiFeedback.showSuccess(context,
+      setState(() => _savedLabel = 'Kaydedildi');
+      await UiFeedback.showSuccess(context,
           _isEdit ? 'Banka hesabı güncellendi.' : 'Banka hesabı oluşturuldu.',
           autoPop: true);
     } catch (e) {
@@ -725,7 +732,9 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
         child: PermissionAction(
             modules: [1002],
             access: Access.write,
-            child: ElevatedButton.icon(
+            child: _saving
+                ? ErpSaveStatus(done: _savedLabel != null, success: _savedLabel ?? 'Kaydedildi')
+                : ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: _scheme.primary,
                 foregroundColor: _scheme.onPrimary,
@@ -733,23 +742,15 @@ class _BankaTanimEklePageState extends State<BankaTanimEklePage> {
                     borderRadius: BorderRadius.circular(14)),
                 elevation: 0,
               ),
-              icon: _saving
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
-                  : Icon(_isEdit ? Icons.save_rounded : Icons.add_rounded,
+              icon: Icon(_isEdit ? Icons.save_rounded : Icons.add_rounded,
                       size: 20),
               label: Text(
-                  _saving
-                      ? 'Kaydediliyor...'
-                      : (_isEdit ? 'Güncelle' : 'Hesap Oluştur'),
+                  (_isEdit ? 'Güncelle' : 'Hesap Oluştur'),
                   style: TextStyle(
                       fontFamily: 'Roboto',
                       fontSize: 15,
                       fontWeight: FontWeight.w600)),
-              onPressed: _saving ? null : _save,
+              onPressed: _save,
             )),
       );
 }

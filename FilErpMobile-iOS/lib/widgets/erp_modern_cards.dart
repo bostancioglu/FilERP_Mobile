@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 
 class ErpModernRecordCard extends StatelessWidget {
@@ -183,7 +184,7 @@ class ErpModernFinanceCard extends StatelessWidget {
                                     if (amount != null)
                                       FittedBox(
                                           fit: BoxFit.scaleDown,
-                                          child: Text(amount!,
+                                          child: ErpChangingLabel(amount!,
                                               textAlign: TextAlign.right,
                                               style: TextStyle(
                                                   color: amountColor ??
@@ -341,7 +342,7 @@ class ErpModernDocumentCard extends StatelessWidget {
                                     alignment: Alignment.centerRight,
                                     child: FittedBox(
                                         fit: BoxFit.scaleDown,
-                                        child: Text(amount,
+                                        child: ErpChangingLabel(amount,
                                             style: TextStyle(
                                                 fontSize: 19,
                                                 letterSpacing: -.5,

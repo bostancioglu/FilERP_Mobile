@@ -1,3 +1,8 @@
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/services/auth/authorization_session.dart';
+import '../../services/depo/dat/dat_service.dart';
+import '../../services/fatura/satis_fatura_offline_service.dart';
+import '../../services/offline/offline_service.dart';
 import '../document_line_extras.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -22,6 +27,8 @@ import '../../helpers/vergi_couples.dart';
 import '../../helpers/number_format_helper.dart';
 import '../../models/entities/stok/stok_list_dto.dart';
 import '../../widgets/erp_selector.dart';
+import '../../widgets/erp_sheet.dart';
+import '../../helpers/ui_feedback.dart';
 import '../../helpers/fatura_hesap_helper.dart';
 import '../../models/entities/stok/stok_dto.dart';
 import '../../models/entities/stok/stokozellik_dto.dart';
@@ -40,27 +47,21 @@ Future<FaturahareketDto?> showFaturaKalemForm(
   int?
       varsayilanDepoId, // yeni kalemde varsayılan depo (ör. plasiyerin kendi deposu)
   bool bakiyeUyar = false, // satış: depo bakiyesi miktardan azsa uyar
+  bool cacheForSales = false,
 }) {
-  return showDialog<FaturahareketDto>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) {
-      return Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: _FaturaKalemForm(
-          kalem: kalem,
-          kdvDahil: kdvDahil,
-          dovizId: dovizId,
-          kur: kur,
-          stoklar: stoklar,
-          cariTR: cariTR,
-          varsayilanDepoId: varsayilanDepoId,
-          bakiyeUyar: bakiyeUyar,
-        ),
-      );
-    },
+  return showErpSheet<FaturahareketDto>(
+    context,
+    builder: (_) => _FaturaKalemForm(
+      kalem: kalem,
+      kdvDahil: kdvDahil,
+      dovizId: dovizId,
+      kur: kur,
+      stoklar: stoklar,
+      cariTR: cariTR,
+      varsayilanDepoId: varsayilanDepoId,
+      bakiyeUyar: bakiyeUyar,
+      cacheForSales: cacheForSales,
+    ),
   );
 }
 
@@ -73,6 +74,7 @@ class _FaturaKalemForm extends StatefulWidget {
   final bool cariTR;
   final int? varsayilanDepoId;
   final bool bakiyeUyar;
+  final bool cacheForSales;
 
   const _FaturaKalemForm({
     this.kalem,
@@ -83,6 +85,7 @@ class _FaturaKalemForm extends StatefulWidget {
     this.cariTR = true,
     this.varsayilanDepoId,
     this.bakiyeUyar = false,
+    this.cacheForSales = false,
   });
 
   @override
@@ -93,6 +96,10 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   final _formKey = GlobalKey<FormState>();
   late FaturahareketDto k;
+  final _sales = SatisFaturaOfflineService();
+  final _cached = DatService();
+  bool get _offline =>
+      widget.cacheForSales && OfflineService.instance.useOfflineData;
 
   final _miktarCtrl = TextEditingController();
   final _fiyatCtrl = TextEditingController();
@@ -109,6 +116,23 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
   List<ReferansDto> _referanslar = [];
   List<StokozellikDto> _stokozellikler = [];
   int? _seciliOzellikId;
+
+  // Aşağı kaydırarak kapatmada girilen bilgi sorulmadan silinmez. Barkoddan
+  // gelen (henüz kaydedilmemiş) kalem de girilmiş bilgi sayılır.
+  late bool _dokunuldu = widget.kalem != null && widget.kalem!.id == null;
+  Offset? _dokunma;
+
+  Future<void> _kapatmaOnayi() async {
+    FocusScope.of(context).unfocus();
+    final onay = await UiFeedback.confirm(context,
+        title: 'Kalemden Vazgeç',
+        message: 'Girdiğiniz kalem bilgileri kaydedilmeyecek. Emin misiniz?',
+        confirmLabel: 'Kapat',
+        cancelLabel: 'Devam Et',
+        destructive: true);
+    if (onay && mounted) Navigator.pop(context);
+  }
+
   List<DepoadresDto> _depoadresler = [];
   bool _adresYukleniyor = false;
 
@@ -120,6 +144,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
 
   /// Stok veya depo değiştiyse bakiyeyi yeniden getirir (build içinden çağrılır, yalnızca değişimde istek atar).
   void _bakiyeKontrol() {
+    if (_offline) return;
     final key = '${k.stokid}|${k.depoid}';
     if (key == _bakiyeKey) return;
     _bakiyeKey = key;
@@ -299,14 +324,29 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
 
-    List<DepoDto> dList = await DepoService().getDepoList(token);
-    List<ProjeDto> pList = (await ProjeService().getProjeList(token))
-        .where((p) => p.tur == 3)
-        .toList()
-      ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
-    List<ReferansDto> rList = (await ReferansService().getAll(token))
-      ..sort((a, b) => (a.Kod ?? '').compareTo(b.Kod ?? ''));
+    Future<List<T>> attempt<T>(Future<List<T>> Function() load) async {
+      try {
+        return await load();
+      } catch (_) {
+        return <T>[];
+      }
+    }
 
+    final useSales = widget.cacheForSales;
+    final (dList, projects, rList) = await (
+      attempt(() => useSales
+          ? _sales.depots(token, offline: _offline)
+          : DepoService().getDepoList(token)),
+      attempt(() => useSales
+          ? _cached.getProjects(token, offline: _offline)
+          : ProjeService().getProjeList(token)),
+      attempt(() => useSales
+          ? _cached.getReferences(token, offline: _offline)
+          : ReferansService().getAll(token)),
+    ).wait;
+    final pList = projects.where((p) => p.tur == 3).toList()
+      ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
+    rList.sort((a, b) => (a.Kod ?? '').compareTo(b.Kod ?? ''));
     final tercihDepo = widget.varsayilanDepoId;
     final varsayilanDepoId =
         (tercihDepo != null && dList.any((d) => d.id == tercihDepo))
@@ -332,12 +372,14 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
     setState(() {
       _adresYukleniyor = true;
       _depoadresler = [];
-      k.depoadresid = null;
+      if (!_offline) k.depoadresid = null;
     });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final list = await DepoService().getDepoadresByDepoId(token, depoId);
+      final list = widget.cacheForSales
+          ? await _cached.getAddresses(token, depoId, offline: _offline)
+          : await DepoService().getDepoadresByDepoId(token, depoId);
       if (mounted)
         setState(() {
           _depoadresler = list;
@@ -421,7 +463,15 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     try {
-      final stok = await StokService().getStokById(token, stokId);
+      final stok = widget.cacheForSales
+          ? await _cached.getStock(token, stokId, offline: _offline)
+          : await StokService().getStokById(token, stokId);
+      if (stok == null) {
+        if (mounted && k.stokid == stokId && k.olcubr != null) {
+          setState(() => _olcuBirimleri = [k.olcubr!]);
+        }
+        return;
+      }
       if (!mounted || k.stokid != stokId) return;
       setState(() => k.stok = stok);
 
@@ -513,12 +563,21 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
   Future<void> _loadOlcuBirimleri() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
-    final list = await _olcuBrService.getAll(token);
+    List<OlcubrDto> list;
+    try {
+      list = widget.cacheForSales
+          ? await _sales.units(token, offline: _offline)
+          : await _olcuBrService.getAll(token);
+    } catch (_) {
+      return;
+    }
     if (mounted) {
       setState(() {
         _olcuBirimleri = list;
-        k.olcubrid ??=
-            _olcuBirimleri.isNotEmpty ? _olcuBirimleri.first.Id : null;
+        if (!_offline) {
+          k.olcubrid ??=
+              _olcuBirimleri.isNotEmpty ? _olcuBirimleri.first.Id : null;
+        }
       });
     }
   }
@@ -561,91 +620,33 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
     _hesapla();
   }
 
-  // EN ÜST KATMAN (OVERLAY) UYARI MESAJI
-  void _showOverlayMessenger(
-      String title, String message, IconData icon, Color color) {
-    OverlayState? overlayState = Overlay.of(context);
-    late OverlayEntry overlayEntry;
-
-    overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: MediaQuery.of(context).padding.top + 10,
-        left: 20,
-        right: 20,
-        child: Material(
-          color: Colors.transparent,
-          child: TweenAnimationBuilder<double>(
-            duration: Duration(
-                milliseconds: 600), // Biraz daha yumuşak olması için artırıldı
-            curve: Curves.easeOutBack, // Hata veren yer burasıydı, düzeltildi
-            tween: Tween(begin: -100.0, end: 0.0),
-            builder: (context, value, child) =>
-                Transform.translate(offset: Offset(0, value), child: child),
-            child: Container(
-              padding: EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                      color: color.withOpacity(0.4),
-                      blurRadius: 15,
-                      offset: Offset(0, 8))
-                ],
-              ),
-              child: Row(
-                children: [
-                  Icon(icon, color: _scheme.surface, size: 28),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(title,
-                            style: TextStyle(
-                                fontFamily: 'Roboto',
-                                fontWeight: FontWeight.w900,
-                                color: _scheme.onSurface,
-                                fontSize: 14)),
-                        Text(message,
-                            style: TextStyle(
-                                fontFamily: 'Roboto',
-                                color: _scheme.onSurfaceVariant,
-                                fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    overlayState.insert(overlayEntry);
-    Future.delayed(Duration(seconds: 3), () {
-      if (overlayEntry.mounted) overlayEntry.remove();
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, 0, 16, 0),
       child: Form(
         key: _formKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Başlık (sadece başlık + kapat)
-            _buildHeader(),
+            ErpSheetHandle(
+                canClose: () => !_dokunuldu,
+                onBlocked: _kapatmaOnayi,
+                child: _buildHeader()),
             SizedBox(height: 12),
 
             // Kaydırılabilir form alanları
             Expanded(
-              child: SingleChildScrollView(
+              child: Listener(
+                onPointerDown: (e) => _dokunma = e.position,
+                onPointerUp: (e) {
+                  final ilk = _dokunma;
+                  if (ilk != null && (e.position - ilk).distance < 18) {
+                    _dokunuldu = true;
+                  }
+                },
+                child: SingleChildScrollView(
                 physics: BouncingScrollPhysics(),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -661,6 +662,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
 
                     // 3. Döviz Fiyat, Birim Fiyat
                     _buildFiyatSatiri(),
+                    if (widget.cacheForSales) _buildFiyatSiniriSatiri(),
                     SizedBox(height: 10),
 
                     // 4. KDV, Tevkifat
@@ -715,7 +717,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
                     SizedBox(height: 12),
                   ],
                 ),
-              ),
+              )),
             ),
 
             // ── Yapışık alt butonlar ────────────────────────────────────────
@@ -753,7 +755,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
     return Container(
       padding: EdgeInsets.fromLTRB(0, 10, 0, 16),
       decoration: BoxDecoration(
-        color: _scheme.surfaceContainerLow,
+        color: _scheme.surface,
         border:
             Border(top: BorderSide(color: _scheme.outlineVariant, width: 1)),
       ),
@@ -820,21 +822,27 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
               ),
               onPressed: () {
                 if (k.stokid == null) {
-                  _showOverlayMessenger(
-                      "Stok Seçilmedi",
-                      "Devam etmek için bir ürün seçiniz.",
-                      Icons.inventory_2_outlined,
-                      errorRed);
+                  UiFeedback.showError(
+                      context, "Devam etmek için bir ürün seçiniz.");
                   return;
                 }
                 final fiyat = NumberFormatHelper.parse(_fiyatCtrl.text);
                 if (fiyat <= 0) {
-                  _showOverlayMessenger(
-                      "Fiyat Eksik",
-                      "Birim fiyat sıfırdan büyük olmalıdır.",
-                      Icons.payments_outlined,
-                      warnOrange);
+                  UiFeedback.showWarning(
+                      context, "Birim fiyat sıfırdan büyük olmalıdır.");
                   return;
+                }
+                if (widget.cacheForSales && !_offline &&
+                    AuthorizationSession.instance.satisFiyatiLimitiUygula) {
+                  final belgeFiyati = _isTL
+                      ? fiyat
+                      : NumberFormatHelper.parse(_dovizFiyatCtrl.text);
+                  final hata = k.stok?.fiyatKaydi(widget.dovizId ?? 1)
+                      ?.fiyatSiniriHatasi(belgeFiyati, sembol);
+                  if (hata != null) {
+                    UiFeedback.showWarning(context, hata);
+                    return;
+                  }
                 }
                 if (_seciliOzellikId != null) {
                   final secilen = _stokozellikler
@@ -844,6 +852,11 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
                 }
                 k.olcubrcarpim =
                     k.stok?.multiplierFor(k.olcubrid) ?? k.olcubrcarpim;
+                if (widget.cacheForSales) {
+                  k.olcubr = _olcuBirimleri
+                      .where((o) => o.Id == k.olcubrid)
+                      .firstOrNull ?? (k.olcubr?.Id == k.olcubrid ? k.olcubr : null);
+                }
                 Navigator.pop(context, k);
               },
             ),
@@ -892,6 +905,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
                   );
                   if (secilen != null) {
                     setState(() {
+                      if (k.stokid != secilen.Id) k.paketadedi = 0;
                       k.stokid = secilen.Id;
                       k.stok = StokDto(
                           Id: secilen.Id, Kod: secilen.Kod, Ad: secilen.Ad);
@@ -982,6 +996,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
                 );
                 if (secilen != null) {
                   setState(() {
+                    if (k.stokid != secilen.Id) k.paketadedi = 0;
                     k.stokid = secilen.Id;
                     k.stok = StokDto(
                         Id: secilen.Id, Kod: secilen.Kod, Ad: secilen.Ad);
@@ -1073,6 +1088,16 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
 
   Widget _miktarButonu(IconData icon, Color color, VoidCallback tap) =>
       IconButton(onPressed: tap, icon: Icon(icon, color: color, size: 22));
+
+  Widget _buildFiyatSiniriSatiri() {
+    final fiyat = k.stok?.fiyatKaydi(widget.dovizId ?? 1);
+    final metin = fiyat?.fiyatSiniriMetni(sembol) ?? '';
+    if (metin.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(metin, style: TextStyle(color: _scheme.onSurfaceVariant)),
+    );
+  }
 
   // 3. Satır: Döviz Fiyat + Birim Fiyat
   Widget _buildFiyatSatiri() {
@@ -1757,8 +1782,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text(
-                    "${NumberFormatHelper.format(_isTL ? (k.tutar ?? 0) : (k.tutar ?? 0) / (widget.kur ?? 1.0))} $sembol",
+                  ErpTotal(_isTL ? (k.tutar ?? 0) : (k.tutar ?? 0) / (widget.kur ?? 1.0), (v) => '${NumberFormatHelper.format(v)} $sembol',
                     style: TextStyle(
                         fontFamily: 'Roboto',
                         color: _scheme.onSurface,
@@ -1766,8 +1790,7 @@ class _FaturaKalemFormState extends State<_FaturaKalemForm> {
                         fontWeight: FontWeight.w900),
                   ),
                   if (!_isTL)
-                    Text(
-                      "${NumberFormatHelper.format(k.tutar ?? 0)} ₺",
+                    ErpTotal(k.tutar ?? 0, (v) => '${NumberFormatHelper.format(v)} ₺',
                       style: TextStyle(
                           fontFamily: 'Roboto',
                           color: _scheme.onSurfaceVariant,

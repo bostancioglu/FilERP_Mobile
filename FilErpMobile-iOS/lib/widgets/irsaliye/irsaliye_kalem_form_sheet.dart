@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../document_line_extras.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -352,6 +353,7 @@ class _IrsaliyeKalemFormState extends State<_IrsaliyeKalemForm> {
                     getUnit: (s) => s.TemelolcubrAd ?? '');
                 if (s != null) {
                   setState(() {
+                    if (k.stokid != s.Id) k.paketadedi = 0;
                     k.stokid = s.Id;
                     k.stok = StokDto(Id: s.Id, Kod: s.Kod, Ad: s.Ad);
                   });
@@ -428,6 +430,7 @@ class _IrsaliyeKalemFormState extends State<_IrsaliyeKalemForm> {
                     startWithScanner: startWithScanner);
                 if (s != null) {
                   setState(() {
+                    if (k.stokid != s.Id) k.paketadedi = 0;
                     k.stokid = s.Id;
                     k.stok = StokDto(Id: s.Id, Kod: s.Kod, Ad: s.Ad);
                   });
@@ -1001,7 +1004,7 @@ class _IrsaliyeKalemFormState extends State<_IrsaliyeKalemForm> {
                   color: _scheme.onSurfaceVariant,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1)),
-          Text("${NumberFormatHelper.format(k.tutar ?? 0)} ₺",
+          ErpTotal(k.tutar ?? 0, (v) => '${NumberFormatHelper.format(v)} ₺',
               style: TextStyle(
                   fontFamily: 'Roboto',
                   color: _scheme.onSurface,

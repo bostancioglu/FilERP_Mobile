@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import 'erp_page_style.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
@@ -37,7 +38,9 @@ class ErpRecordCard extends StatelessWidget {
       required this.details,
       required this.onTap});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ErpPress(child: _card(context));
+
+  Widget _card(BuildContext context) {
     if (ErpDesignStyle.modern(context))
       return ErpModernRecordCard(
           title: title, code: code, icon: icon, details: details, onTap: onTap);
@@ -137,7 +140,10 @@ class ErpDocumentCard extends StatelessWidget {
       this.onMenu,
       this.action});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ErpPress(enabled: onTap != null, child: _card(context));
+
+  Widget _card(BuildContext context) {
     if (ErpDesignStyle.modern(context))
       return ErpModernDocumentCard(
           number: number,
@@ -260,7 +266,7 @@ class ErpDocumentCard extends StatelessWidget {
                                     alignment: Alignment.centerRight,
                                     child: FittedBox(
                                         fit: BoxFit.scaleDown,
-                                        child: Text(amount,
+                                        child: ErpChangingLabel(amount,
                                             style: TextStyle(
                                                 color: s.onSurface,
                                                 fontSize: 18,
@@ -274,46 +280,64 @@ class ErpDocumentCard extends StatelessWidget {
 }
 
 class ErpEntryActions extends StatelessWidget {
-  final VoidCallback onAdd, onBarcode, onCamera, onManual;
-  const ErpEntryActions(
-      {super.key,
-      required this.onAdd,
-      required this.onBarcode,
-      required this.onCamera,
-      required this.onManual});
+  final VoidCallback onAdd, onQuickBarcode, onCamera, onEnterBarcode;
+  final bool iconOnly;
+  final String quickBarcodeLabel;
+
+  const ErpEntryActions({
+    super.key,
+    required this.onAdd,
+    required this.onQuickBarcode,
+    required this.onCamera,
+    required this.onEnterBarcode,
+    this.iconOnly = false,
+    this.quickBarcodeLabel = 'Hızlı Barkod',
+  });
+
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
     final actions = [
       (Icons.add_shopping_cart_outlined, 'Kalem ekle', onAdd),
-      (Icons.barcode_reader, 'Barkod', onBarcode),
+      (Icons.barcode_reader, quickBarcodeLabel, onQuickBarcode),
       (Icons.qr_code_scanner_rounded, 'Kamera', onCamera),
-      (Icons.keyboard_alt_outlined, 'Elle giriş', onManual)
+      (Icons.keyboard_alt_outlined, 'Barkod Gir', onEnterBarcode),
     ];
     return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      for (var i = 0; i < actions.length; i++) ...[
-        if (i > 0) const SizedBox(width: 8),
+      for (final (index, action) in actions.indexed) ...[
+        if (index > 0) const SizedBox(width: 8),
         Expanded(
+          child: ErpPress(
+              child: Tooltip(
+            message: action.$2,
+            excludeFromSemantics: !iconOnly,
             child: Material(
-                color: s.primary.withValues(alpha: .07),
+              color: s.primary.withValues(alpha: .07),
+              borderRadius: BorderRadius.circular(13),
+              child: InkWell(
+                onTap: action.$3,
                 borderRadius: BorderRadius.circular(13),
-                child: InkWell(
-                    onTap: actions[i].$3,
-                    borderRadius: BorderRadius.circular(13),
-                    child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 12, horizontal: 2),
-                        child: Column(children: [
-                          Icon(actions[i].$1, color: s.primary, size: 23),
-                          const SizedBox(height: 7),
-                          Text(actions[i].$2,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: s.onSurface,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600))
-                        ]))))),
-      ]
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+                  child: Column(children: [
+                    Icon(action.$1, color: s.primary, size: 23),
+                    if (!iconOnly) ...[
+                      const SizedBox(height: 7),
+                      Text(action.$2,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: s.onSurface,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600)),
+                    ],
+                  ]),
+                ),
+              ),
+            ),
+          )),
+        ),
+      ],
     ]);
   }
 }
@@ -413,7 +437,10 @@ class ErpFinanceCard extends StatelessWidget {
       this.onTap,
       this.onDelete});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ErpPress(enabled: onTap != null, child: _card(context));
+
+  Widget _card(BuildContext context) {
     if (ErpDesignStyle.modern(context))
       return ErpModernFinanceCard(
           title: title,
@@ -510,7 +537,7 @@ class ErpFinanceCard extends StatelessWidget {
                                                     Alignment.centerRight,
                                                 child: FittedBox(
                                                     fit: BoxFit.scaleDown,
-                                                    child: Text(amount!,
+                                                    child: ErpChangingLabel(amount!,
                                                         style: TextStyle(
                                                             color:
                                                                 amountColor ??

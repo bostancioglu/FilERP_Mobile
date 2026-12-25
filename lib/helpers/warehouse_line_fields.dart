@@ -27,6 +27,7 @@ extension DatLineFields on DathareketDto {
         'olcubrid': olcubrid,
         'projeid': projeid,
         'miktar': miktar,
+        if (paketadedi != null) 'paketadedi': paketadedi,
         'miktar2': miktar2,
         'cikacagisubeid': cikacagisubeid,
         'cikacagidepoid': cikacagidepoid,

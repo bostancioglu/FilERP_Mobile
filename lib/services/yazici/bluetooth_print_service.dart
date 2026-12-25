@@ -1,12 +1,17 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/yazici/yazici_sablon.dart';
+import 'bluetooth_printer_preferences.dart';
 import 'fis_satir.dart';
+import 'tspl_print_job.dart';
+import 'thermal_receipt_raster.dart';
 import 'yazici_sablon_service.dart';
 
+export 'bluetooth_printer_preferences.dart' show BluetoothPrinterLanguage;
 export 'fis_satir.dart';
 export 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart'
     show BluetoothInfo;
@@ -20,25 +25,31 @@ class BluetoothPrintService {
   BluetoothPrintService._();
   static final BluetoothPrintService instance = BluetoothPrintService._();
 
-  static const _kMac  = 'bt_printer_mac';
   static const _kName = 'bt_printer_name';
+  static final _aracFisMiktarBicimi = NumberFormat('0.###', 'tr_TR');
 
   // ── Kayıtlı yazıcı ─────────────────────────────────────────────────────────
 
   Future<String?> getSavedMac() async =>
-      (await SharedPreferences.getInstance()).getString(_kMac);
+      (await SharedPreferences.getInstance()).getString(bluetoothPrinterMacKey);
   Future<String?> getSavedName() async =>
       (await SharedPreferences.getInstance()).getString(_kName);
 
+  Future<BluetoothPrinterLanguage> getPrinterLanguage() async =>
+      readPrinterLanguage(await SharedPreferences.getInstance());
+
+  Future<bool> setPrinterLanguage(BluetoothPrinterLanguage language) async =>
+      writePrinterLanguage(await SharedPreferences.getInstance(), language);
+
   Future<void> savePrinter(String mac, String name) async {
     final p = await SharedPreferences.getInstance();
-    await p.setString(_kMac, mac);
+    await p.setString(bluetoothPrinterMacKey, mac);
     await p.setString(_kName, name);
   }
 
   Future<void> clearPrinter() async {
     final p = await SharedPreferences.getInstance();
-    await p.remove(_kMac);
+    await p.remove(bluetoothPrinterMacKey);
     await p.remove(_kName);
   }
 
@@ -67,12 +78,57 @@ class BluetoothPrintService {
   // ── Yazdırma ───────────────────────────────────────────────────────────────
 
   Future<bool> printBytes(List<int> bytes) async {
-    try { return await PrintBluetoothThermal.writeBytes(bytes); }
-    catch (_) { return false; }
+    try {
+      final language = await getPrinterLanguage();
+      final data = language == BluetoothPrinterLanguage.tspl
+          ? buildTsplPrintJob(
+              bytes,
+              paperWidthMm: await YaziciSablonService.instance.getKagitEni(),
+            )
+          : bytes;
+      return data.isNotEmpty && await PrintBluetoothThermal.writeBytes(data);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> printReceiptPreview(
+    List<String> lines, {
+    required BluetoothPrinterLanguage language,
+    required int paperWidthMm,
+    required int columns,
+  }) async {
+    if (lines.isEmpty) return false;
+    if (language == BluetoothPrinterLanguage.escPos) {
+      final rows = wrapThermalReceiptLines(lines, columns).map(FisSatir.new);
+      return PrintBluetoothThermal.writeBytes([
+        0x1b, 0x21, 0x00, // Standard font and character size.
+        ...buildSatirlarFisi(rows.toList()),
+      ]);
+    }
+    await for (final command in buildTsplRasterReceipt(
+        lines, paperWidthMm: paperWidthMm, columns: columns)) {
+      // Android receives typed bytes as byte[], while the plugin expects List<Int>.
+      if (!await PrintBluetoothThermal.writeBytes(List<int>.of(command))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<String?> getFisFirmaAdi() async {
+    final prefs = await SharedPreferences.getInstance();
+    final sirket = prefs.getString('sirket_adi')?.trim() ?? '';
+    if (sirket.isNotEmpty) return sirket;
+    final firma = prefs.getString('firma_adi')?.trim() ?? '';
+    return firma.isEmpty ? null : firma;
   }
 
   Future<bool> printTest({String printerName = ''}) async =>
-      printBytes(_buildTestReceipt(printerName: printerName));
+      printBytes(_buildTestReceipt(
+        printerName: printerName,
+        firmaAdi: await getFisFirmaAdi(),
+      ));
 
   /// Şablon ile yazdır
   Future<bool> printWithTemplate({
@@ -402,7 +458,7 @@ class BluetoothPrintService {
 
   // ── Test Fişi Builder ──────────────────────────────────────────────────────
 
-  List<int> _buildTestReceipt({String printerName = ''}) {
+  List<int> _buildTestReceipt({String printerName = '', String? firmaAdi}) {
     final b = <int>[];
     final now = DateTime.now();
 
@@ -413,9 +469,8 @@ class BluetoothPrintService {
 
     // ── Başlık ──
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, _kWidth);
     _txt(b, 'Satış Fişi - Örnek'); _nl(b);
     _bold(b, false);
     _divider(b, '=');
@@ -448,7 +503,7 @@ class BluetoothPrintService {
     _urun(b, 'Ekmek Tam Buğday',        3,   8.50);
     _urun(b, 'Peynir Beyaz 250gr',      1,  54.00);
     _urun(b, 'Zeytin Sele 200gr',       1,  38.50);
-    _divider(b, '-');
+    _toplamlarBasligi(b, _kWidth);
 
     // ── Toplamlar ──
     const ara   = 45.0 + 37.5 + 56.0 + 65.0 + 72.0 + 44.0 + 25.5 + 54.0 + 38.5;
@@ -592,6 +647,7 @@ class BluetoothPrintService {
     required double kdv,
     double? nakit,
     double? krediKarti,
+    String? firmaAdi,
   }) {
     final b = <int>[];
     final now = DateTime.now();
@@ -600,9 +656,8 @@ class BluetoothPrintService {
     _esc(b, [0x1B, 0x74, 0x0D]);
 
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, _kWidth);
     _txt(b, 'Satış Fişi'); _nl(b);
     _bold(b, false);
     _divider(b, '=');
@@ -610,7 +665,6 @@ class BluetoothPrintService {
     _left(b);
     _txt(b, 'Belge No : $belgeno'); _nl(b);
     _txt(b, 'Tarih    : ${_p2(now.day)}.${_p2(now.month)}.${now.year}'); _nl(b);
-    _txt(b, 'Saat     : ${_p2(now.hour)}:${_p2(now.minute)}:${_p2(now.second)}'); _nl(b);
     _txt(b, 'Şube     : $subeAd');   _nl(b);
     _txt(b, 'Kasiyer  : $kasiyerAd'); _nl(b);
     if (cariAd.isNotEmpty) { _txt(b, 'Cari     : $cariAd'); _nl(b); }
@@ -623,7 +677,7 @@ class BluetoothPrintService {
       _urun(b, k.ad, k.miktar.toInt(), k.birimFiyat, miktar: k.miktar);
     }
 
-    _divider(b, '-');
+    _toplamlarBasligi(b, _kWidth);
     _satir(b, 'Ara Toplam', _fiyat(toplamTutar - kdv));
     _satir(b, 'KDV',        _fiyat(kdv));
     _divider(b, '-');
@@ -661,17 +715,16 @@ class BluetoothPrintService {
     List<ZRaporuSatir> satirlar = const [],
     int? satirGenisligi,
     String? kullaniciAdi,
+    String? firmaAdi,
   }) {
     final kw = satirGenisligi ?? _kWidth;
     final b = <int>[];
-    final now = DateTime.now();
 
     _esc(b, [0x1B, 0x74, 0x0D]);
 
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, kw);
     _txt(b, 'Z RAPORU'); _nl(b);
     _bold(b, false);
     _divider(b, '=', width: kw);
@@ -679,7 +732,6 @@ class BluetoothPrintService {
     _left(b);
     _txt(b, 'Kasa    : $kasaAd'); _nl(b);
     _txt(b, 'Aralık  : ${_p2(tarih1.day)}.${_p2(tarih1.month)}.${tarih1.year} - ${_p2(tarih2.day)}.${_p2(tarih2.month)}.${tarih2.year}'); _nl(b);
-    _txt(b, 'Basım   : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}'); _nl(b);
     if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) {
       _txt(b, 'Kullanıcı: $kullaniciAdi'); _nl(b);
     }
@@ -696,9 +748,9 @@ class BluetoothPrintService {
         _satir(b, s.yon == 'TAHSİL' ? '  Tahsilat' : '  Ödeme', _fiyat(s.tutar), width: kw);
         if (i < satirlar.length - 1) _divider(b, '-', width: kw);
       }
-      _divider(b, '=', width: kw);
     }
 
+    _toplamlarBasligi(b, kw);
     _bold(b, true);
     _satir(b, 'Toplam Tahsilat', _fiyat(toplamTahsilat), width: kw);
     _satir(b, 'Toplam Ödeme', _fiyat(toplamOdeme), width: kw);
@@ -722,18 +774,17 @@ class BluetoothPrintService {
     required List<AmbarDurumSatir> satirlar,
     int? satirGenisligi,
     String? kullaniciAdi,
+    String? firmaAdi,
   }) {
     final kw = satirGenisligi ?? _kWidth;
     final b = <int>[];
-    final now = DateTime.now();
 
     // ESC t 13 = PC857 Turkish (ESC @ YOK)
     _esc(b, [0x1B, 0x74, 0x0D]);
 
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, kw);
     _txt(b, 'Malzeme Ambar Durum Raporu'); _nl(b);
     _bold(b, false);
     _divider(b, '=', width: kw);
@@ -741,7 +792,6 @@ class BluetoothPrintService {
     _left(b);
     _txt(b, 'Depo    : $depoAd'); _nl(b);
     _txt(b, 'Aralık  : ${_p2(tarih1.day)}.${_p2(tarih1.month)}.${tarih1.year} - ${_p2(tarih2.day)}.${_p2(tarih2.month)}.${tarih2.year}'); _nl(b);
-    _txt(b, 'Basım   : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}'); _nl(b);
     if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) {
       _txt(b, 'Kullanıcı: $kullaniciAdi'); _nl(b);
     }
@@ -759,7 +809,7 @@ class BluetoothPrintService {
       if (i < satirlar.length - 1) _divider(b, '-', width: kw);
     }
 
-    _divider(b, '=', width: kw);
+    _toplamlarBasligi(b, kw);
     _bold(b, true);
     _satir(b, 'Toplam Giriş', _miktar(satirlar.fold(0.0, (s, e) => s + e.giris)), width: kw);
     _satir(b, 'Toplam Çıkış', _miktar(satirlar.fold(0.0, (s, e) => s + e.cikis)), width: kw);
@@ -783,17 +833,16 @@ class BluetoothPrintService {
     required List<AracYuklemeSatir> satirlar,
     int? satirGenisligi,
     String? kullaniciAdi,
+    String? firmaAdi,
   }) {
     final kw = satirGenisligi ?? _kWidth;
     final b = <int>[];
-    final now = DateTime.now();
 
     _esc(b, [0x1B, 0x74, 0x0D]);
 
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, kw);
     _txt(b, 'ARAÇ YÜKLEME TESLİM FİŞİ'); _nl(b);
     _bold(b, false);
     _divider(b, '=', width: kw);
@@ -803,7 +852,6 @@ class BluetoothPrintService {
     _txt(b, 'Tarih    : ${_p2(tarih.day)}.${_p2(tarih.month)}.${tarih.year}'); _nl(b);
     _txt(b, 'Depo     : $depoAd'); _nl(b);
     _txt(b, 'Plasiyer : $plasiyerAd'); _nl(b);
-    _txt(b, 'Basım    : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}'); _nl(b);
     if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) {
       _txt(b, 'Kullanıcı: $kullaniciAdi'); _nl(b);
     }
@@ -814,15 +862,18 @@ class BluetoothPrintService {
 
     for (var i = 0; i < satirlar.length; i++) {
       final s = satirlar[i];
-      final name = s.ad.length > kw ? s.ad.substring(0, kw) : s.ad;
-      _txt(b, name); _nl(b);
-      _satir(b, '  Miktar', '${_miktar(s.miktar)} ${s.olcubr}', width: kw);
+      for (final satir in _aracYuklemeKalemi(s, kw)) {
+        _txt(b, satir); _nl(b);
+      }
       if (i < satirlar.length - 1) _divider(b, '-', width: kw);
     }
 
-    _divider(b, '=', width: kw);
+    _toplamlarBasligi(b, kw);
     _bold(b, true);
-    _satir(b, 'Toplam Kalem', '${satirlar.length}', width: kw);
+    for (final satir in _aracYuklemeToplamlari(satirlar, kw)) {
+      _txt(b, satir);
+      _nl(b);
+    }
     _bold(b, false);
     _divider(b, '=', width: kw);
 
@@ -841,41 +892,118 @@ class BluetoothPrintService {
     required List<AracYuklemeSatir> satirlar,
     int? satirGenisligi,
     String? kullaniciAdi,
+    String? firmaAdi,
+    bool bosaltma = false,
+    String? cikisDepoAd,
+    List<AracYuklemeSatir>? kalanUrunler,
+    String? kalanUyarisi,
+    bool tamamlandi = false,
   }) {
     final kw = satirGenisligi ?? _kWidth;
-    final now = DateTime.now();
     String ortala(String s) => s.length >= kw ? s : '${' ' * ((kw - s.length) ~/ 2)}$s';
     String cizgi(String ch) => ch * kw;
-    String satir(String l, String r) {
-      final pad = kw - l.length - r.length;
-      return l + (' ' * (pad > 1 ? pad : 1)) + r;
-    }
-
     final l = <String>[
-      ortala('FilERP'),
-      ortala('ARAÇ YÜKLEME TESLİM FİŞİ'),
+      ...FisSatir.onizleme(FisBicim(kw).firmaBasligi(firmaAdi), kw),
+      ortala(bosaltma ? 'ARAÇ BOŞALTMA FİŞİ' : 'ARAÇ YÜKLEME TESLİM FİŞİ'),
       cizgi('='),
       'Belge No : $belgeNo',
       'Tarih    : ${_p2(tarih.day)}.${_p2(tarih.month)}.${tarih.year}',
-      'Depo     : $depoAd',
+      if (bosaltma) 'Çıkış (Plasiyer): ${cikisDepoAd ?? '-'}',
+      bosaltma ? 'Giriş (Merkez): $depoAd' : 'Depo     : $depoAd',
       'Plasiyer : $plasiyerAd',
-      'Basım    : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}',
       if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) 'Kullanıcı: $kullaniciAdi',
       cizgi('-'),
-      'Ürünler',
+      bosaltma ? 'Boşaltılan Ürünler' : 'Ürünler',
       cizgi('-'),
     ];
     for (var i = 0; i < satirlar.length; i++) {
       final s = satirlar[i];
-      l.add(s.ad.length > kw ? s.ad.substring(0, kw) : s.ad);
-      l.add(satir('  Miktar', '${_miktar(s.miktar)} ${s.olcubr}'));
+      l.addAll(_aracYuklemeKalemi(s, kw));
       if (i < satirlar.length - 1) l.add(cizgi('-'));
     }
     l
-      ..add(cizgi('='))
-      ..add(satir('Toplam Kalem', '${satirlar.length}'))
-      ..add(cizgi('='));
+      ..addAll(FisSatir.onizleme(FisBicim(kw).toplamlarBasligi(), kw))
+      ..addAll(_aracYuklemeToplamlari(satirlar, kw));
+    l.add(cizgi('='));
+    if (bosaltma) {
+      l.add(tamamlandi ? 'Araçta Kalan Ürünler (Güncel)' : 'Araçta Kalan Ürünler (Tahmini)');
+      if (kalanUrunler == null && kalanUyarisi == null) {
+        l.add('Kalan stok bilgisi alınamadı.');
+      } else if (kalanUrunler?.isEmpty == true && kalanUyarisi == null) {
+        l.add('Kalan ürün yok.');
+      }
+      for (final urun in kalanUrunler ?? const <AracYuklemeSatir>[]) {
+        l.addAll(_aracYuklemeKalemi(urun, kw));
+      }
+      if (kalanUyarisi != null) l.add(kalanUyarisi);
+      l.add(cizgi('='));
+    }
     return l;
+  }
+
+  List<String> _aracYuklemeToplamlari(List<AracYuklemeSatir> satirlar, int genislik) {
+    final bicim = FisBicim(genislik);
+    final miktarlar = _birimBazindaMiktarToplamlari(
+        satirlar.map((s) => (s.olcubr, s.miktar)));
+    final koli = satirlar.fold<int>(0, (sum, s) => sum + (s.barkodAdedi ?? 0));
+    return [
+      if (koli > 0) bicim.satir('Toplam Koli', '$koli'),
+      for (final toplam in miktarlar.entries)
+        ..._fisMiktarSatirlari('Toplam Miktar', toplam.value, toplam.key, genislik),
+      bicim.satir('Toplam Kalem', '${satirlar.length}'),
+    ];
+  }
+
+  Map<String, double> _birimBazindaMiktarToplamlari(
+      Iterable<(String, double)> satirlar) {
+    final toplamlar = <String, double>{};
+    for (final (birim, miktar) in satirlar) {
+      toplamlar.update(birim, (toplam) => toplam + miktar, ifAbsent: () => miktar);
+    }
+    return toplamlar.map((birim, toplam) =>
+        MapEntry(birim, double.parse(toplam.toStringAsPrecision(15))));
+  }
+
+  List<String> _fisMiktarSatirlari(
+      String etiket, double miktar, String birim, int genislik) {
+    final deger = '${_aracFisMiktarBicimi.format(miktar)} $birim'.trimRight();
+    if (deger.length + etiket.length + 1 <= genislik) {
+      return [FisBicim(genislik).satir(etiket, deger)];
+    }
+    return [etiket, ...wrapThermalReceiptLines([deger], genislik)];
+  }
+
+  List<String> _aracYuklemeKalemi(AracYuklemeSatir s, int genislik) {
+    final ikinciMiktar = s.ikinciMiktar;
+    final koli = s.barkodAdedi;
+    return [
+      ...wrapThermalReceiptLines([s.ad], genislik),
+      ..._fisMiktarSatirlari('  Miktar', s.miktar, s.olcubr, genislik),
+      if (ikinciMiktar != null)
+        ..._fisMiktarSatirlari('  Miktar 2', ikinciMiktar, s.ikinciOlcubr, genislik),
+      if (koli != null && koli > 0)
+        FisBicim(genislik).satir('  Koli', '$koli'),
+    ];
+  }
+
+  String _tamMiktar(double value) {
+    final parts = value.abs().toString().split('e');
+    var number = parts.first;
+    if (parts.length == 2) {
+      final exponent = int.parse(parts.last);
+      final decimal = number.split('.');
+      final digits = decimal.join();
+      final point = decimal.first.length + exponent;
+      if (point <= 0) {
+        number = '0.${'0' * -point}$digits';
+      } else if (point >= digits.length) {
+        number = '$digits${'0' * (point - digits.length)}';
+      } else {
+        number = '${digits.substring(0, point)}.${digits.substring(point)}';
+      }
+    }
+    if (number.endsWith('.0')) number = number.substring(0, number.length - 2);
+    return '${value < 0 ? '-' : ''}${number.replaceAll('.', ',')}';
   }
 
   /// Hazır [FisSatir] listesini yazdırır (rapor fişleri için genel amaçlı).
@@ -883,6 +1011,22 @@ class BluetoothPrintService {
   List<int> buildSatirlarFisi(List<FisSatir> satirlar) {
     final b = <int>[];
     _esc(b, [0x1B, 0x74, 0x0D]);
+    _fisSatirlariniYaz(b, satirlar);
+    _size(b, big: false);
+    _bold(b, false);
+    _left(b);
+    _esc(b, [0x1B, 0x64, 0x05]);
+    _esc(b, [0x1D, 0x56, 0x00]);
+    return b;
+  }
+
+  void _toplamlarBasligi(List<int> b, int genislik) {
+    _fisSatirlariniYaz(b, FisBicim(genislik).toplamlarBasligi());
+    _left(b);
+    _bold(b, false);
+  }
+
+  void _fisSatirlariniYaz(List<int> b, List<FisSatir> satirlar) {
     for (final s in satirlar) {
       if (s.ortali) {
         _center(b);
@@ -894,18 +1038,9 @@ class BluetoothPrintService {
       _txt(b, s.metin);
       _nl(b);
     }
-    _size(b, big: false);
-    _bold(b, false);
-    _left(b);
-    _esc(b, [0x1B, 0x64, 0x05]);
-    _esc(b, [0x1D, 0x56, 0x00]);
-    return b;
   }
 
-  /// Satış Faturası fişi.
-  /// [satirGenisligi]: Yazıcı Ayarları > Kağıt Eni'nden hesaplanan karakter
-  /// genişliği (58mm→32, 80mm→48 vb.). Verilmezse varsayılan (32) kullanılır.
-  List<int> buildFaturaFisi({
+  List<String> buildFaturaFisiMetin({
     required String belgeNo,
     required DateTime tarih,
     required String cariAd,
@@ -914,62 +1049,68 @@ class BluetoothPrintService {
     required double araToplam,
     required double kdvToplam,
     required double genelToplam,
-    int? satirGenisligi,
+    double? eskiBakiye,
+    required int satirGenisligi,
+    required int ustBosluk,
+    required int altBosluk,
     String? kullaniciAdi,
+    String? firmaAdi,
   }) {
-    final kw = satirGenisligi ?? _kWidth;
-    final b = <int>[];
-    final now = DateTime.now();
+    final bicim = FisBicim(satirGenisligi);
+    final birimFiyatBicimi = NumberFormat('#,##0.00#', 'tr_TR');
+    final toplamMiktarlar = _birimBazindaMiktarToplamlari(
+        kalemler.map((k) => (k.birim, k.miktar)));
+    final toplamKoli = kalemler.fold<int>(0, (sum, k) => sum + (k.koli ?? 0));
 
-    _esc(b, [0x1B, 0x74, 0x0D]);
-
-    _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
-    _txt(b, 'SATIŞ FATURASI'); _nl(b);
-    _bold(b, false);
-    _divider(b, '=', width: kw);
-
-    _left(b);
-    _txt(b, 'Belge No : $belgeNo'); _nl(b);
-    _txt(b, 'Tarih    : ${_p2(tarih.day)}.${_p2(tarih.month)}.${tarih.year}'); _nl(b);
-    _txt(b, 'Cari     : $cariAd'); _nl(b);
-    if (plasiyerAd != null && plasiyerAd.isNotEmpty) {
-      _txt(b, 'Plasiyer : $plasiyerAd'); _nl(b);
-    }
-    _txt(b, 'Basım    : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}'); _nl(b);
-    if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) {
-      _txt(b, 'Kullanıcı: $kullaniciAdi'); _nl(b);
-    }
-    _divider(b, '-', width: kw);
-
-    _bold(b, true); _txt(b, 'Ürünler'); _nl(b); _bold(b, false);
-    _divider(b, '-', width: kw);
-
-    for (var i = 0; i < kalemler.length; i++) {
-      final k = kalemler[i];
-      final name = k.ad.length > kw ? k.ad.substring(0, kw) : k.ad;
-      _txt(b, name); _nl(b);
-      final sol = '  ${_miktar(k.miktar)} x ${_fiyat(k.birimFiyat)}';
-      final sag = '${_fiyat(k.miktar * k.birimFiyat)} TL';
-      final pad = kw - sol.length - sag.length;
-      _txt(b, sol + (' ' * (pad > 1 ? pad : 1)) + sag); _nl(b);
-      if (i < kalemler.length - 1) _divider(b, '-', width: kw);
+    List<String> satir(String etiket, String deger) =>
+        etiket.length + deger.length + 1 <= satirGenisligi
+            ? [bicim.satir(etiket, deger)]
+            : [etiket, deger];
+    String miktar(double deger, String birim) =>
+        '${_tamMiktar(deger)} $birim'.trimRight();
+    String para(double deger) => '${_fiyat(deger)} TL';
+    String bakiye(double? deger) {
+      if (deger == null) return 'Alınamadı';
+      if (deger.abs() < 0.005) return para(0);
+      return '${para(deger.abs())} ${deger > 0 ? 'B' : 'A'}';
     }
 
-    _divider(b, '=', width: kw);
-    _satir(b, 'Ara Toplam', _fiyat(araToplam), width: kw);
-    _satir(b, 'KDV', _fiyat(kdvToplam), width: kw);
-    _divider(b, '-', width: kw);
-    _bold(b, true);
-    _satir(b, 'GENEL TOPLAM', _fiyat(genelToplam), width: kw);
-    _bold(b, false);
-    _divider(b, '=', width: kw);
-
-    _esc(b, [0x1B, 0x64, 0x05]);
-    _esc(b, [0x1D, 0x56, 0x00]);
-    return b;
+    return [
+      ...List.filled(ustBosluk, ''),
+      ...FisSatir.onizleme([
+        ...bicim.firmaBasligi(firmaAdi),
+        const FisSatir('SATIŞ FATURASI', ortali: true),
+      ], satirGenisligi),
+      bicim.cizgi('='),
+      'Belge No: $belgeNo',
+      'Tarih: ${_p2(tarih.day)}.${_p2(tarih.month)}.${tarih.year}',
+      'Cari: $cariAd',
+      if (plasiyerAd?.isNotEmpty == true) 'Plasiyer: $plasiyerAd',
+      if (kullaniciAdi?.isNotEmpty == true) 'Kullanıcı: $kullaniciAdi',
+      bicim.cizgi('-'),
+      for (final (i, k) in kalemler.indexed) ...[
+        k.ad,
+        ...satir('Miktar', miktar(k.miktar, k.birim)),
+        ...satir('Koli', k.koli?.toString() ?? '-'),
+        ...satir('Birim Fiyat', '${birimFiyatBicimi.format(k.birimFiyat)} TL'),
+        ...satir('Tutar', para(k.tutar ?? k.miktar * k.birimFiyat)),
+        if (i < kalemler.length - 1) bicim.cizgi('-'),
+      ],
+      ...FisSatir.onizleme(bicim.toplamlarBasligi(), satirGenisligi),
+      ...satir('Toplam Koli', '$toplamKoli'),
+      for (final toplam in toplamMiktarlar.entries)
+        ...satir('Toplam Miktar', miktar(toplam.value, toplam.key)),
+      bicim.cizgi('-'),
+      ...satir('Ara Toplam', para(araToplam)),
+      ...satir('KDV', para(kdvToplam)),
+      ...satir('GENEL TOPLAM', para(genelToplam)),
+      ...FisSatir.onizleme(bicim.bolumBasligi('CARİ BAKİYE'), satirGenisligi),
+      ...satir('Eski Bakiye', bakiye(eskiBakiye)),
+      ...satir('Yeni Bakiye',
+          bakiye(eskiBakiye == null ? null : eskiBakiye + genelToplam)),
+      bicim.cizgi('='),
+      ...List.filled(altBosluk, ''),
+    ];
   }
 
   /// Satış İrsaliyesi fişi.
@@ -983,17 +1124,16 @@ class BluetoothPrintService {
     required List<IrsaliyeFisKalem> kalemler,
     int? satirGenisligi,
     String? kullaniciAdi,
+    String? firmaAdi,
   }) {
     final kw = satirGenisligi ?? _kWidth;
     final b = <int>[];
-    final now = DateTime.now();
 
     _esc(b, [0x1B, 0x74, 0x0D]);
 
     _center(b);
-    _bold(b, true); _size(b, big: true);
-    _txt(b, 'FilERP'); _nl(b);
-    _size(b, big: false);
+    _bold(b, true);
+    _firmaBasligi(b, firmaAdi, kw);
     _txt(b, 'SATIŞ İRSALİYESİ'); _nl(b);
     _bold(b, false);
     _divider(b, '=', width: kw);
@@ -1005,7 +1145,6 @@ class BluetoothPrintService {
     if (plasiyerAd != null && plasiyerAd.isNotEmpty) {
       _txt(b, 'Plasiyer : $plasiyerAd'); _nl(b);
     }
-    _txt(b, 'Basım    : ${_p2(now.day)}.${_p2(now.month)}.${now.year} ${_p2(now.hour)}:${_p2(now.minute)}'); _nl(b);
     if (kullaniciAdi != null && kullaniciAdi.isNotEmpty) {
       _txt(b, 'Kullanıcı: $kullaniciAdi'); _nl(b);
     }
@@ -1019,11 +1158,14 @@ class BluetoothPrintService {
       final name = k.ad.length > kw ? k.ad.substring(0, kw) : k.ad;
       _txt(b, name); _nl(b);
       _satir(b, '  Miktar', '${_miktar(k.miktar)} ${k.olcubr}', width: kw);
+      if ((k.koli ?? 0) > 0) _satir(b, '  Koli', '${k.koli}', width: kw);
       if (i < kalemler.length - 1) _divider(b, '-', width: kw);
     }
 
-    _divider(b, '=', width: kw);
+    _toplamlarBasligi(b, kw);
     _bold(b, true);
+    final toplamKoli = kalemler.fold(0, (adet, k) => adet + (k.koli ?? 0));
+    if (toplamKoli > 0) _satir(b, 'Toplam Koli', '$toplamKoli', width: kw);
     _satir(b, 'Toplam Kalem', '${kalemler.length}', width: kw);
     _bold(b, false);
     _divider(b, '=', width: kw);
@@ -1044,6 +1186,15 @@ class BluetoothPrintService {
   }
 
   // ── ESC/POS düşük seviye ───────────────────────────────────────────────────
+
+  void _firmaBasligi(List<int> bytes, String? firmaAdi, int genislik) {
+    for (final satir in FisBicim(genislik).firmaBasligi(firmaAdi)) {
+      _size(bytes, big: satir.buyuk);
+      _txt(bytes, satir.metin);
+      _nl(bytes);
+    }
+    _size(bytes, big: false);
+  }
 
   void _esc(List<int> b, List<int> cmd) => b.addAll(cmd);
   void _nl(List<int> b)  => b.add(0x0A);
@@ -1147,12 +1298,22 @@ class FisKalem {
   const FisKalem({required this.ad, required this.miktar, required this.birimFiyat});
 }
 
-/// Fatura fiş kalemi (buildFaturaFisi için)
+/// Satış faturası fiş kalemi.
 class FaturaFisKalem {
   final String ad;
   final double miktar;
   final double birimFiyat;
-  const FaturaFisKalem({required this.ad, required this.miktar, required this.birimFiyat});
+  final String birim;
+  final int? koli;
+  final double? tutar;
+  const FaturaFisKalem({
+    required this.ad,
+    required this.miktar,
+    required this.birimFiyat,
+    required this.birim,
+    this.koli,
+    this.tutar,
+  });
 }
 
 /// İrsaliye fiş kalemi (buildIrsaliyeFisi için)
@@ -1160,7 +1321,13 @@ class IrsaliyeFisKalem {
   final String ad;
   final double miktar;
   final String olcubr;
-  const IrsaliyeFisKalem({required this.ad, required this.miktar, required this.olcubr});
+  final int? koli;
+  const IrsaliyeFisKalem({
+    required this.ad,
+    required this.miktar,
+    required this.olcubr,
+    this.koli,
+  });
 }
 
 /// Araç yükleme fiş satırı (buildAracYuklemeFisi için)
@@ -1168,7 +1335,17 @@ class AracYuklemeSatir {
   final String ad;
   final double miktar;
   final String olcubr;
-  const AracYuklemeSatir({required this.ad, required this.miktar, required this.olcubr});
+  final double? ikinciMiktar;
+  final String ikinciOlcubr;
+  final int? barkodAdedi;
+  const AracYuklemeSatir({
+    required this.ad,
+    required this.miktar,
+    required this.olcubr,
+    this.ikinciMiktar,
+    this.ikinciOlcubr = '',
+    this.barkodAdedi,
+  });
 }
 
 /// Malzeme ambar durum satırı (buildAmbarDurumFisi için)

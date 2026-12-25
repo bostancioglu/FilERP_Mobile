@@ -1,3 +1,4 @@
+import '../../helpers/weighted_barcode_helper.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../widgets/erp_page_style.dart';
@@ -13,9 +14,12 @@ import '../../pages/stok/stok_ekle_page.dart';
 import '../../helpers/response.dart';
 import '../../widgets/yetki_hatasi_widget.dart';
 import '../../services/offline/offline_service.dart';
+import '../../services/rapor/liste_bakiye_service.dart';
+import '../rapor/ortak/rapor_modelleri.dart';
 
 class StokListPage extends StatefulWidget {
-  const StokListPage({super.key});
+  final String? barcode;
+  const StokListPage({super.key, this.barcode});
 
   @override
   State<StokListPage> createState() => _StokListPageState();
@@ -23,6 +27,7 @@ class StokListPage extends StatefulWidget {
 
 class _StokMemory {
   static List<StokListDto>? list;
+  static String? scope;
 }
 
 class _StokListPageState extends State<StokListPage> {
@@ -35,6 +40,8 @@ class _StokListPageState extends State<StokListPage> {
   bool refreshing = false;
   bool navigating = false;
   bool _offlineVeri = false;
+  ListeBakiyesi<Map<int, Map<String, double>>>? _balances;
+  int _request = 0;
 
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
@@ -45,6 +52,7 @@ class _StokListPageState extends State<StokListPage> {
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScroll);
+    _searchCtrl.text = widget.barcode ?? '';
     loadStoklar();
   }
 
@@ -67,15 +75,18 @@ class _StokListPageState extends State<StokListPage> {
   }
 
   Future<void> loadStoklar() async {
-    if (navigating) return;
+    if (!mounted || navigating) return;
     setState(() => loading = true);
 
     try {
-      final mem = _StokMemory.list;
+      final scope = AuthorizationSession.instance.cacheScope;
+      final mem = scope != null && scope == _StokMemory.scope
+          ? _StokMemory.list : null;
       if (mem != null && mem.isNotEmpty) {
         allStoklar = mem;
         filteredIdx = List<int>.generate(allStoklar.length, (i) => i);
         visibleCount = min(200, filteredIdx.length);
+        if (_searchCtrl.text.isNotEmpty) search(_searchCtrl.text);
         if (mounted) setState(() => loading = false);
         await _refreshFromApi(showLine: true);
         return;
@@ -102,14 +113,28 @@ class _StokListPageState extends State<StokListPage> {
 
   Future<void> _refreshFromApi({required bool showLine}) async {
     if (!mounted || navigating) return;
-    if (showLine) setState(() => refreshing = true);
+    final request = ++_request;
+    final auth = AuthorizationSession.instance;
+    final revision = auth.revision;
+    final scope = auth.cacheScope;
+    setState(() {
+      refreshing = showLine;
+      _balances = null;
+    });
 
-    final internetYokOnceden = !OfflineService.instance.isOnline.value;
+    final internetYokOnceden = OfflineService.instance.useOfflineData;
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final apiData = await StokService().getStokList(token);
+    if (!mounted || request != _request || revision != auth.revision) return;
 
+    if (widget.barcode != null && _searchCtrl.text == widget.barcode) {
+      final match = await StockBarcodeIndex.lookup(apiData,widget.barcode!,allowPlainStockCode:true);
+      if (!mounted || request != _request || revision != auth.revision) return;
+      if (_searchCtrl.text == widget.barcode) _searchCtrl.text = match.barcode;
+    }
     _StokMemory.list = apiData;
+    _StokMemory.scope = scope;
     allStoklar = apiData;
     filteredIdx = List<int>.generate(allStoklar.length, (i) => i);
     visibleCount = min(200, filteredIdx.length);
@@ -119,7 +144,30 @@ class _StokListPageState extends State<StokListPage> {
       loading = false;
       refreshing = false;
       _offlineVeri = internetYokOnceden;
+      _yetkiHatasi = false;
     });
+    if (_searchCtrl.text.isNotEmpty) search(_searchCtrl.text);
+    try {
+      final balances = await const ListeBakiyeService().stocks(token);
+      if (mounted && request == _request && revision == auth.revision) {
+        setState(() => _balances = balances);
+      }
+    } catch (_) {
+      // Keep the stock list available when quantities cannot be loaded.
+    }
+  }
+
+  String _quantityText(StokListDto stock) {
+    final balances = _balances;
+    if (balances == null || stock.Id == null) return 'Mevcut stok: —';
+    final amounts = balances.values[stock.Id] ??
+        {stock.TemelolcubrKod ?? stock.TemelolcubrAd ?? '': 0.0};
+    final text = amounts.entries.map((entry) {
+      final unit = entry.key.isEmpty
+          ? stock.TemelolcubrKod ?? stock.TemelolcubrAd ?? '' : entry.key;
+      return '${rapMiktar(entry.value)} $unit'.trimRight();
+    }).join(' · ');
+    return '${balances.cached ? 'Son stok' : 'Mevcut stok'}: $text';
   }
 
   void search(String text) {
@@ -186,7 +234,9 @@ class _StokListPageState extends State<StokListPage> {
                             .surfaceContainerHighest,
                       ),
                     _buildCountHeader(),
-                    Expanded(child: _buildList()),
+                    Expanded(child: RefreshIndicator(
+                      onRefresh: loadStoklar, child: _buildList(),
+                    )),
                   ],
                 ),
       floatingActionButton: PermissionAction(
@@ -331,6 +381,7 @@ class _StokListPageState extends State<StokListPage> {
     if (count == 0) return _buildEmptyState();
 
     return ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       controller: _scrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
       itemCount: count,
@@ -378,6 +429,7 @@ class _StokListPageState extends State<StokListPage> {
         code: s.Kod ?? '',
         icon: Icons.inventory_2_outlined,
         details: [
+          _quantityText(s),
           if ((s.TemelolcubrKod ?? s.TemelolcubrAd)?.isNotEmpty == true)
             s.TemelolcubrKod ?? s.TemelolcubrAd!,
           if (s.Barkodlar?.isNotEmpty == true)

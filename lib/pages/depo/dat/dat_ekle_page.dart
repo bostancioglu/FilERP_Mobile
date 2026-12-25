@@ -1,8 +1,14 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/widgets/erp_form_field.dart';
+import '../../../helpers/barcode_read_feedback.dart';
+import '../../../helpers/terminal_barcode_keys.dart';
+import '../../../helpers/weighted_barcode_helper.dart';
 import '../../../helpers/warehouse_line_fields.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
-import '../../../theme/app_theme.dart';
 import '../../../widgets/erp_page_style.dart';
 import '../../../widgets/erp_ui.dart';
 import 'package:flutter/services.dart';
@@ -20,25 +26,20 @@ import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/plasiyer/plasiyer_dto.dart';
 import '../../../models/entities/referans/referans_dto.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
-import '../../../services/depo/depo_service.dart';
 import '../../../services/depo/dat/dat_service.dart';
-import '../../../services/yonetim/sube_service.dart';
-import '../../../services/yonetim/belgeseri_service.dart';
-import '../../../services/proje/proje_service.dart';
-import '../../../services/plasiyer/plasiyer_service.dart';
-import '../../../services/referans/referans_service.dart';
-import '../../../services/stok/stok_service.dart';
 import '../../../services/offline/offline_service.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/arac_yukleme_fis_helper.dart';
+import '../../../helpers/arac_yukleme_barkod_adedi.dart';
 import '../../../helpers/varsayilan_proje_helper.dart';
+import '../../../helpers/varsayilan_depo_helper.dart';
 import '../../../helpers/number_format_helper.dart';
 import '../../../helpers/belge_turu_couples.dart';
 import '../../../widgets/dat/dat_kalem_form_sheet.dart';
+import '../../../widgets/barcode_keyboard_field.dart';
 import '../../../widgets/quick_barcode_scan_sheet.dart';
 import '../../../widgets/barcode_scanner_sheet.dart';
 import '../../../widgets/erp_selector.dart';
-import '../../../services/yazici/bluetooth_print_service.dart';
 
 class DatEklePage extends StatefulWidget {
   final String? datId;
@@ -52,6 +53,7 @@ class DatEklePage extends StatefulWidget {
 
 class _DatEklePageState extends State<DatEklePage>
     with SingleTickerProviderStateMixin {
+  final _kaydetButonu = GlobalKey<ErpSaveButtonState>();
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _primary => _scheme.primary;
   Color get _accent => _scheme.primary;
@@ -60,6 +62,14 @@ class _DatEklePageState extends State<DatEklePage>
 
   late TabController _tabCtrl;
   final _svc = DatService();
+  final _offline = OfflineService.instance;
+  late final String _localNumber =
+      'Y-${DateTime.now().microsecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+  bool _localDocument = false;
+  bool _ownsQueueEditor = false;
+  bool _savingLocally = false;
+
+  bool get _keepLocal => _localDocument || widget.queueItem != null;
 
   bool _loading = true;
   String? _yeniDatId;
@@ -79,9 +89,7 @@ class _DatEklePageState extends State<DatEklePage>
   final List<DathareketDto> _kalemler = [];
 
   // Terminal barkod
-  final StringBuffer _barkodBuffer = StringBuffer();
-  DateTime? _sonTus;
-  static const _barkodTimeout = Duration(milliseconds: 80);
+  final _terminalBarcodeKeys = TerminalBarcodeKeys();
 
   final _belgeNoCtrl = TextEditingController();
   final _tarihCtrl = TextEditingController();
@@ -91,7 +99,8 @@ class _DatEklePageState extends State<DatEklePage>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 2, vsync: this);
+    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
+    _tabCtrl = TabController(length: 2, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -101,17 +110,14 @@ class _DatEklePageState extends State<DatEklePage>
     _dat.teslimtarihi = DateTime.now();
     _tarihCtrl.text = _fmtDate(DateTime.now());
     _teslimTarihCtrl.text = _fmtDate(DateTime.now());
+    final item = widget.queueItem;
+    if (item != null) _ownsQueueEditor = _offline.startDatEdit(item.localId);
     _loadLookups();
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
-  }
-
-  @override
   void dispose() {
+    if (_ownsQueueEditor) _offline.endDatEdit(widget.queueItem!.localId);
     HardwareKeyboard.instance.removeHandler(_terminalBarkodHandler);
     _tabCtrl.dispose();
     _belgeNoCtrl.dispose();
@@ -131,61 +137,40 @@ class _DatEklePageState extends State<DatEklePage>
       final token = prefs.getString("token_final") ?? "";
       final subeId = prefs.getInt("sube_id") ?? 0;
 
-      List<SubeDto> subeler = [];
-      List<BelgeSeriDto> belgeSeriListesi = [];
-      List<DepoDto> depolar = [];
-      List<ProjeDto> projeler = [];
-      List<PlasiyerDto> plasiyerler = [];
-      List<ReferansDto> referanslar = [];
-      List<StokListDto> stoklar = [];
-
-      try {
-        subeler = await SubeService().getAll(token);
-      } catch (e) {
-        debugPrint(">>> subeler HATA: $e");
-      }
-      try {
-        belgeSeriListesi = await BelgeSeriService()
-            .getAll(token, BelgeTuruCouples.depolarArasiTransfer);
-      } catch (e) {
-        debugPrint(">>> belgeSeri HATA: $e");
-      }
-      try {
-        depolar = await _svc.getDepoListBySubeId(token, subeId);
-      } catch (e) {
-        debugPrint(">>> depolar HATA: $e");
-      }
-      try {
-        projeler = (await ProjeService().getProjeList(token))
-            .where((p) => p.tur == 3)
-            .toList()
-          ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
-      } catch (e) {
-        debugPrint(">>> projeler HATA: $e");
-      }
-      try {
-        plasiyerler = await PlasiyerService().getPlasiyerler(token);
-      } catch (e) {
-        debugPrint(">>> plasiyerler HATA: $e");
-      }
-      try {
-        referanslar = await ReferansService().getAll(token);
-      } catch (e) {
-        debugPrint(">>> referanslar HATA: $e");
-      }
-      try {
-        stoklar = await StokService().getStokList(token);
-      } catch (e) {
-        debugPrint(">>> stoklar HATA: $e");
+      final offline = _offline.useOfflineData;
+      Future<List<T>> lookUp<T>(Future<List<T>> Function() load) async {
+        try {
+          return await load();
+        } catch (_) {
+          return <T>[];
+        }
       }
 
-      final subelerF = subeler;
-      final belgeSeriListesiF = belgeSeriListesi;
-      final depolarF = depolar;
-      final projelerF = projeler;
-      final plasiyerlerF = plasiyerler;
-      final referanslarF = referanslar;
-      final stoklarF = stoklar;
+      final (
+        subelerF,
+        belgeSeriListesiF,
+        depolarF,
+        projeler,
+        plasiyerlerF,
+        referanslarF,
+        stoklarF,
+      ) = await (
+        lookUp(() => _svc.getBranches(token, offline: offline)),
+        lookUp(() => _svc.getSeries(token, offline: offline)),
+        lookUp(() => _svc.getDepoListBySubeId(token, subeId, offline: offline)),
+        lookUp(() => _svc.getProjects(token, offline: offline)),
+        lookUp(() => _svc.getSalespeople(token, offline: offline)),
+        lookUp(() => _svc.getReferences(token, offline: offline)),
+        lookUp(() => _svc.getStocks(token, offline: offline)),
+      ).wait;
+      final projelerF = projeler.where((p) => p.tur == 3).toList()
+        ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
+      if (subeId > 0 && !subelerF.any((sube) => sube.id == subeId)) {
+        subelerF.add(SubeDto.fromJson({
+          'Id': subeId,
+          'Ad': prefs.getString('sube_adi') ?? 'Aktif Şube',
+        }));
+      }
 
       final varsayilanProjeId = await VarsayilanProjeHelper.pickFrom(projelerF);
       if (!mounted) return;
@@ -218,7 +203,7 @@ class _DatEklePageState extends State<DatEklePage>
       } else if (widget.datId != null) {
         await _loadMevcutDat(token);
       } else {
-        if (_seciliSeri != null) _fetchYeniDatNo();
+        await _fetchYeniDatNo();
         // Gideceği şube default seçildiyse depolarını yükle
         if (_dat.gidecegisubeid != null) {
           await _loadGidecekDepolar(_dat.gidecegisubeid!);
@@ -310,7 +295,11 @@ class _DatEklePageState extends State<DatEklePage>
           dat['belgeturu'] as int? ?? BelgeTuruCouples.depolarArasiTransfer;
       _seciliSeri = dat['belgeseri'] as String?;
       _seciliYil = dat['belgeyil'] as int? ?? DateTime.now().year;
-      _dat.belgeno = dat['belgeno'] as String?;
+      _localDocument = true;
+      final savedNumber = dat['belgeno'] as String?;
+      _dat.belgeno = savedNumber == null || savedNumber.isEmpty
+          ? _localNumber
+          : savedNumber;
       _dat.tarih = dat['tarih'] != null
           ? DateTime.tryParse(dat['tarih'] as String)
           : DateTime.now();
@@ -347,23 +336,43 @@ class _DatEklePageState extends State<DatEklePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final list = await _svc.getDepoListBySubeId(token, subeId);
+      final list = await _svc.getDepoListBySubeId(token, subeId,
+          offline: _offline.useOfflineData);
       if (mounted) setState(() => _gidecekDepolar = list);
     } catch (e) {}
   }
 
+  void _useLocalNumber() {
+    if (_yeniDatId != null || _keepLocal) return;
+    setState(() {
+      _localDocument = true;
+      _dat.belgeno = _localNumber;
+      _belgeNoCtrl.text = _localNumber;
+    });
+  }
+
   Future<void> _fetchYeniDatNo() async {
-    if (_seciliSeri == null) return;
+    if (_keepLocal) return;
+    final seri = _seciliSeri;
+    if (_offline.useOfflineData || seri == null || seri.trim().isEmpty) {
+      if (mounted) _useLocalNumber();
+      return;
+    }
+    final yil = _seciliYil;
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final no = await _svc.getNewDatNo(token, _seciliSeri!, _seciliYil);
-      if (mounted)
+      final no = await _svc.getNewDatNo(token, seri, yil);
+      if (mounted && !_keepLocal && _seciliSeri == seri && _seciliYil == yil) {
         setState(() {
           _dat.belgeno = no;
           _belgeNoCtrl.text = no;
         });
-    } catch (_) {}
+      }
+    } catch (_) {
+      if (mounted && _seciliSeri == seri && _seciliYil == yil)
+        _useLocalNumber();
+    }
   }
 
   Future<void> _pickDate(
@@ -400,24 +409,17 @@ class _DatEklePageState extends State<DatEklePage>
       };
 
   bool _terminalBarkodHandler(KeyEvent event) {
-    if (event is! KeyDownEvent) return false;
-    final now = DateTime.now();
-    if (_sonTus != null && now.difference(_sonTus!) > _barkodTimeout) {
-      _barkodBuffer.clear();
+    if (!mounted || ModalRoute.isCurrentOf(context) == false) {
+      _terminalBarcodeKeys.clear();
+      return false;
     }
-    _sonTus = now;
-    final label = event.logicalKey.keyLabel;
-    if (label == 'Enter') {
-      final barkod = _barkodBuffer.toString().trim();
-      _barkodBuffer.clear();
-      if (barkod.isNotEmpty) _barkodIleStokveBulKalemAc(barkod);
-      return true;
+    final scan = _terminalBarcodeKeys.capture(event);
+    final barkod = scan.barcode;
+    if (barkod != null) {
+      BarcodeReadFeedback.play();
+      _barkodIleStokveBulKalemAc(barkod);
     }
-    if (label.length == 1) {
-      _barkodBuffer.write(label);
-      return true;
-    }
-    return false;
+    return scan.handled;
   }
 
   Future<void> _kameraIleBarkodOku() async {
@@ -439,9 +441,7 @@ class _DatEklePageState extends State<DatEklePage>
       builder: (ctx) => AlertDialog(
         title: const Text("Barkod Gir",
             style: TextStyle(fontFamily: 'Roboto', fontSize: 15)),
-        content: TextField(
-          autofocus: true,
-          textInputAction: TextInputAction.done,
+        content: BarcodeKeyboardField(
           decoration: const InputDecoration(hintText: "Barkod veya stok kodu"),
           onChanged: (v) => barkod = v,
           onSubmitted: (v) {
@@ -470,13 +470,10 @@ class _DatEklePageState extends State<DatEklePage>
             context, "Kalem eklemeden önce gideceği şubeyi seçiniz!");
       return;
     }
-    final eslesme = _stoklar
-        .where((s) =>
-            s
-                .getBarkodListesi()
-                .any((b) => b.toLowerCase() == barkod.toLowerCase()) ||
-            (s.Kod ?? '').toLowerCase() == barkod.toLowerCase())
-        .firstOrNull;
+    final match = await StockBarcodeIndex.lookup(_stoklar, barkod,
+        allowPlainStockCode: true);
+    if (!mounted) return;
+    final eslesme = match.stock;
     if (eslesme == null) {
       if (mounted) UiFeedback.showWarning(context, "Barkod eşleşmedi: $barkod");
       return;
@@ -484,7 +481,7 @@ class _DatEklePageState extends State<DatEklePage>
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
 
     final k = DathareketDto()
@@ -493,23 +490,21 @@ class _DatEklePageState extends State<DatEklePage>
       ..belgeturu = _dat.belgeturu ?? BelgeTuruCouples.depolarArasiTransfer
       ..projeid =
           _dat.projeid ?? (await VarsayilanProjeHelper.pickFrom(_projeler))
-      ..miktar = 1
+      ..miktar = match.quantity ?? 1.0
+      ..paketadedi = 1
       ..cikacagisubeid = subeId
       ..gidecegisubeid = _dat.gidecegisubeid;
 
     await _applyQuickModeDefaults(
       k,
       token: token,
-      manuelOffline: manuelOffline,
-      internetYok: internetYok,
       cikisAdresCache: {},
       girisAdresCache: {},
     );
-    if (!manuelOffline && !internetYok) {
-      await _tryFillOlcuBirim(k, token);
-    }
+    await _tryFillOlcuBirim(k, token);
 
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (mounted) {
         setState(() {
           _kalemler.add(k);
@@ -532,7 +527,10 @@ class _DatEklePageState extends State<DatEklePage>
     try {
       final hId =
           await _svc.saveHareket(token, _hareketToInsertJson(k, _yeniDatId!));
-      if (hId != null) k.id = hId;
+      if (hId != null) {
+        k.id = hId;
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
+      }
       if (mounted) {
         setState(() {
           _kalemler.add(k);
@@ -550,17 +548,23 @@ class _DatEklePageState extends State<DatEklePage>
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
 
+    final varsayilanCikis = await VarsayilanDepoHelper.getCikisId(_depolar);
+    if (!mounted) return;
     final k = await showDatKalemForm(context,
         stoklar: _stoklar,
         projeler: _projeler,
         cikisDepolar: _depolar,
-        girisDepolar: _gidecekDepolar);
+        girisDepolar: _gidecekDepolar,
+        baslangic: DathareketDto()
+          ..cikacagidepoid = varsayilanCikis
+          ..projeid = _dat.projeid);
     if (k == null || !mounted) return;
 
     // ── Offline mod (manuel VEYA internet yok) ───────────────────────────
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (_dat.gidecegisubeid == null) {
         UiFeedback.showWarning(
             context, "Kalem eklemeden önce gideceği şubeyi seçiniz!");
@@ -598,7 +602,10 @@ class _DatEklePageState extends State<DatEklePage>
       k.gidecegisubeid = _dat.gidecegisubeid;
       final hId =
           await _svc.saveHareket(token, _hareketToInsertJson(k, _yeniDatId!));
-      if (hId != null) k.id = hId;
+      if (hId != null) {
+        k.id = hId;
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
+      }
       if (mounted)
         setState(() {
           _kalemler.add(k);
@@ -628,7 +635,7 @@ class _DatEklePageState extends State<DatEklePage>
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
     final yeniKalemler = <DathareketDto>[];
     final cikisAdresCache = <int, String?>{};
@@ -647,20 +654,17 @@ class _DatEklePageState extends State<DatEklePage>
       k.projeid =
           _dat.projeid ?? (await VarsayilanProjeHelper.pickFrom(_projeler));
       k.miktar = line.quantity;
+      k.paketadedi = line.scanCount;
       k.cikacagisubeid = subeId;
       k.gidecegisubeid = _dat.gidecegisubeid;
       await _applyQuickModeDefaults(
         k,
         token: token,
-        manuelOffline: manuelOffline,
-        internetYok: internetYok,
         cikisAdresCache: cikisAdresCache,
         girisAdresCache: girisAdresCache,
       );
 
-      if (!manuelOffline && !internetYok) {
-        await _tryFillOlcuBirim(k, token);
-      }
+      await _tryFillOlcuBirim(k, token);
       yeniKalemler.add(k);
     }
 
@@ -681,6 +685,7 @@ class _DatEklePageState extends State<DatEklePage>
     }
 
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (mounted) {
         setState(() {
           _kalemler.addAll(yeniKalemler);
@@ -710,6 +715,7 @@ class _DatEklePageState extends State<DatEklePage>
             await _svc.saveHareket(token, _hareketToInsertJson(k, _yeniDatId!));
         if (hId != null) {
           k.id = hId;
+          await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
         }
         await _waitBeforeNextKalemSave(i, yeniKalemler.length);
       }
@@ -730,16 +736,19 @@ class _DatEklePageState extends State<DatEklePage>
   Future<void> _applyQuickModeDefaults(
     DathareketDto k, {
     required String token,
-    required bool manuelOffline,
-    required bool internetYok,
     required Map<int, String?> cikisAdresCache,
     required Map<int, String?> girisAdresCache,
   }) async {
-    k.cikacagidepoid = _depolar.isNotEmpty ? _depolar.first.id : null;
-    k.gidecegidepoid =
-        _gidecekDepolar.isNotEmpty ? _gidecekDepolar.first.id : null;
+    final varsayilanCikis = await VarsayilanDepoHelper.getCikisId(_depolar);
+    k.cikacagidepoid = varsayilanCikis ?? _depolar.firstOrNull?.id;
+    k.gidecegidepoid = varsayilanCikis == null
+        ? _gidecekDepolar.firstOrNull?.id
+        : _gidecekDepolar
+            .where((depo) => depo.id != varsayilanCikis)
+            .firstOrNull
+            ?.id;
 
-    if (manuelOffline || internetYok || token.isEmpty) {
+    if (token.isEmpty) {
       return;
     }
 
@@ -773,7 +782,8 @@ class _DatEklePageState extends State<DatEklePage>
       return cache[depoId];
     }
     try {
-      final adresler = await DepoService().getDepoadresByDepoId(token, depoId);
+      final adresler = await _svc.getAddresses(token, depoId,
+          offline: _offline.useOfflineData);
       final firstId = adresler
           .where((a) => a.id != null && a.id!.isNotEmpty)
           .map((a) => a.id!)
@@ -808,13 +818,13 @@ class _DatEklePageState extends State<DatEklePage>
   }
 
   Future<void> _tryFillOlcuBirim(DathareketDto k, String token) async {
-    if (k.stokid == null ||
-        token.isEmpty ||
-        !OfflineService.instance.isOnline.value) {
+    if (k.stokid == null || token.isEmpty) {
       return;
     }
     try {
-      final stok = await StokService().getStokById(token, k.stokid!);
+      final stok = await _svc.getStock(token, k.stokid!,
+          offline: _offline.useOfflineData);
+      if (stok == null) return;
       k.stok = stok;
       k.stokozelliksabitid = warehouseFeatureId(stok, k.stokozelliksabitid);
       final temel = stok.Temelolcubr;
@@ -843,6 +853,7 @@ class _DatEklePageState extends State<DatEklePage>
         cikisDepolar: _depolar,
         girisDepolar: _gidecekDepolar);
     if (res == null || !mounted) return;
+    final onceki = _kalemler[i];
     setState(() => _kalemler[i] = res);
     if (res.id != null && _yeniDatId != null) {
       try {
@@ -852,6 +863,8 @@ class _DatEklePageState extends State<DatEklePage>
         res.cikacagisubeid = subeId;
         res.gidecegisubeid = _dat.gidecegisubeid;
         await _svc.updateHareket(token, _hareketToUpdateJson(res, _yeniDatId!));
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(
+            _yeniDatId, onceki: onceki, yeni: res);
         if (mounted) UiFeedback.showUpdated(context, "Kalem güncellendi");
       } catch (e) {
         if (mounted) UiFeedback.showError(context, e.toString());
@@ -871,6 +884,7 @@ class _DatEklePageState extends State<DatEklePage>
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString("token_final") ?? "";
         await _svc.deleteHareket(token, k.id!);
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, onceki: k);
       } catch (e) {
         if (mounted) UiFeedback.showError(context, e.toString());
         return;
@@ -883,22 +897,22 @@ class _DatEklePageState extends State<DatEklePage>
   }
 
   Future<void> _showKaydetDialog() async {
+    if (_keepLocal || _offline.useOfflineData) {
+      if (_yeniDatId != null || widget.datId != null) {
+        UiFeedback.showWarning(
+            context, "Sunucudaki belgeyi kaydetmek için bağlantı gerekli.");
+        return;
+      }
+      _useLocalNumber();
+      await _kaydetOffline();
+      return;
+    }
     if (_dat.gidecegisubeid == null) {
       UiFeedback.showWarning(context, "Lütfen gideceği şubeyi seçiniz!");
       return;
     }
     if (_kalemler.isEmpty) {
       UiFeedback.showWarning(context, "En az bir kalem eklemelisiniz!");
-      return;
-    }
-
-    // ── Offline mod kontrolü ─────────────────────────────────────────────
-    // Kuyruk kaydı düzenleniyor → daima offline kaydet
-    // Manuel offline mod VEYA internet yoksa kuyruğa al
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
-    final internetYok = !OfflineService.instance.isOnline.value;
-    if (widget.queueItem != null || manuelOffline || internetYok) {
-      await _kaydetOffline(internetYok: internetYok);
       return;
     }
 
@@ -961,13 +975,13 @@ class _DatEklePageState extends State<DatEklePage>
                 child: PermissionAction(
                     modules: [801],
                     access: Access.write,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _scheme.onSurfaceVariant,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _scheme.tertiary,
+                        foregroundColor: _scheme.onTertiary,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        side: BorderSide(color: _scheme.outlineVariant),
                       ),
                       icon: const Icon(Icons.save_outlined),
                       label: const Text("Taslak Kaydet",
@@ -993,53 +1007,87 @@ class _DatEklePageState extends State<DatEklePage>
     );
   }
 
-  Future<void> _kaydetOffline({bool internetYok = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    final subeId = prefs.getInt("sube_id") ?? 0;
+  bool _dinamikDepo(List<DepoDto> depolar, int? id) =>
+      depolar.any((depo) => depo.id == id && depo.dinamikdepo == true);
 
-    final yeniPayload = {
-      'dat': _datToDto(subeId),
-      'kalemler': _kalemler.map((k) => _hareketToInsertJson(k, '')).toList(),
-    };
+  Future<void> _kaydetOffline() async {
+    if (_savingLocally) return;
+    _savingLocally = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final subeId = prefs.getInt("sube_id") ?? 0;
+      final draft = _dat.gidecegisubeid == null ||
+          _dat.projeid == null ||
+          _dat.plasiyerid == null ||
+          _kalemler.isEmpty ||
+          _kalemler.any((line) =>
+              line.stokid == null ||
+              line.cikacagidepoid == null ||
+              line.gidecegidepoid == null ||
+              (_dinamikDepo(_depolar, line.cikacagidepoid) &&
+                  line.cikacagidepoadresid == null) ||
+              (_dinamikDepo(_gidecekDepolar, line.gidecegidepoid) &&
+                  line.gidecegidepoadresid == null));
+      final payload = {
+        'dat': _datToDto(subeId),
+        'kalemler': _kalemler.map((k) => _hareketToInsertJson(k, '')).toList(),
+        'aracYukleme': false,
+      };
+      final queueItem = widget.queueItem;
+      if (queueItem == null) {
+        await _offline.enqueue('dat_full', payload, draft: draft);
+      } else {
+        if (!_ownsQueueEditor)
+          throw StateError('Yerel kayıt artık düzenlenemiyor.');
+        await _offline.updateQueueItem(queueItem.localId, payload,
+            draft: draft);
+      }
 
-    if (widget.queueItem != null) {
-      // Mevcut kuyruk kaydını güncelle
-      await OfflineService.instance
-          .updateQueueItem(widget.queueItem!.localId, yeniPayload);
-    } else {
-      // Yeni kuyruk kaydı oluştur
-      await OfflineService.instance.enqueue('dat_full', yeniPayload);
+      if (!mounted) return;
+      UiFeedback.showSuccess(
+          context,
+          draft
+              ? "Taslak cihaza kaydedildi. Gönderim için eksik alanları ve kalemleri tamamlayın."
+              : "Belge cihaza kaydedildi. Bağlantı gelince gönderilecek.");
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      _savingLocally = false;
     }
-
-    if (!mounted) return;
-    final mesaj = widget.queueItem != null
-        ? "Offline kayıt güncellendi"
-        : internetYok
-            ? "İnternet yok — DAT kuyruğa alındı, bağlantı gelince gönderilecek"
-            : "DAT kuyruğa eklendi — online olunca gönderilecek";
-    UiFeedback.showSuccess(context, mesaj);
-    Navigator.pop(context, true);
   }
 
   Future<void> _kaydetTamamla() async {
     // pop: false — liste sayfasına ancak belge durumu da "tamamlandı" olarak
     // güncellendikten SONRA döneceğiz, aksi halde liste taslak durumuyla
     // yenilenip kullanıcı "tamamlandı" belgeyi taslak olarak görüyordu.
-    await _kaydet(pop: false);
+    final progress = ErpSaveProgress(context,
+        success: 'Tamamlandı', button: _kaydetButonu);
+    if (!await _kaydet(pop: false, acik: progress)) {
+      progress.close();
+      return;
+    }
     if (!mounted) return;
     final datId = _yeniDatId;
-    if (datId == null)
-      return; // kayıt başarısız — hata zaten gösterildi, sayfada kal
+    if (datId == null) {
+      // kayıt başarısız — hata zaten gösterildi, sayfada kal
+      progress.close();
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       await _svc.belgeDurumGuncelle(token, datId, 1);
+      if (!mounted) return;
+      await progress.finish(finalSave: true);
       if (!mounted) return;
       await _teslimFisiSor();
       if (!mounted) return;
       Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
+      progress.close();
       UiFeedback.showError(context, "Tamamlama hatası: $e");
     }
   }
@@ -1060,13 +1108,16 @@ class _DatEklePageState extends State<DatEklePage>
         : null;
     final plasiyerAd =
         _plasiyerler.where((p) => p.Id == _dat.plasiyerid).firstOrNull?.Adsoyad;
-    final satirlar = _kalemler
-        .map((k) => AracYuklemeSatir(
-              ad: k.stok?.Ad ?? '-',
-              miktar: k.miktar ?? 0,
-              olcubr: k.olcubr?.Ad ?? '',
-            ))
-        .toList();
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString("token_final") ?? "";
+    final adetler = await AracYuklemeBarkodAdedi.oku(_yeniDatId);
+    final satirlar = await AracYuklemeFisHelper.satirlariHazirla(
+      _kalemler.toList(),
+      token: token,
+      offline: _offline.useOfflineData,
+      barkodAdetleri: adetler,
+    );
+    if (!mounted) return;
 
     await AracYuklemeFisHelper.onizleVeYazdir(
       context,
@@ -1078,26 +1129,10 @@ class _DatEklePageState extends State<DatEklePage>
     );
   }
 
-  Future<void> _kaydet({bool pop = true}) async {
-    showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const Center(
-                child: Card(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(20))),
-              child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 40, vertical: 32),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 12),
-                    Text("Kaydediliyor...",
-                        style: TextStyle(
-                            fontFamily: 'Roboto',
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500)),
-                  ])),
-            )));
+  /// [acik] verilirse kilit çağıranda kalır; başarıda kapatılmaz.
+  Future<bool> _kaydet({bool pop = true, ErpSaveProgress? acik}) async {
+    final progress =
+        acik ?? ErpSaveProgress(context, button: _kaydetButonu);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
@@ -1121,19 +1156,25 @@ class _DatEklePageState extends State<DatEklePage>
         if (k.id == null) {
           final hId =
               await _svc.saveHareket(token, _hareketToInsertJson(k, datId));
-          if (hId != null) k.id = hId;
+          if (hId != null) {
+            k.id = hId;
+            await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(datId, yeni: k);
+          }
           await _waitBeforeNextKalemSave(i, _kalemler.length);
         }
       }
 
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
+      if (!mounted) return false;
+      if (acik == null) await progress.finish(finalSave: pop);
+      if (!mounted) return false;
       UiFeedback.showSaved(context, "DAT kaydedildi");
       if (pop) Navigator.pop(context, true);
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
+      if (!mounted) return false;
+      progress.close();
       UiFeedback.showError(context, e.toString());
+      return false;
     }
   }
 
@@ -1250,32 +1291,35 @@ class _DatEklePageState extends State<DatEklePage>
                     })),
             const SizedBox(width: 8),
             Expanded(
-                flex: 3,
+                flex: 4,
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _inputLabel("Belge No"),
+                      _inputLabel(_keepLocal ? "Geçici No" : "Belge No"),
                       SizedBox(
-                          height: 45,
-                          child: TextFormField(
+                          height: 48,
+                          child: BelgeNoAlani(
+                              controller: _belgeNoCtrl,
+                              child: TextFormField(
                             controller: _belgeNoCtrl,
+                            readOnly: _keepLocal,
                             inputFormatters: [
                               LengthLimitingTextInputFormatter(9)
                             ],
-                            onChanged: (v) => _dat.belgeno = v,
+                            onChanged: (v) => _dat.belgeno = belgeNoTamamla(v),
                             style: const TextStyle(
                                 fontFamily: 'Roboto', fontSize: 13),
                             decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 12),
+                                    horizontal: 7, vertical: 14),
                                 border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
+                                    borderRadius: BorderRadius.circular(13)),
                                 enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(13),
                                     borderSide: BorderSide(
                                         color: _scheme.outlineVariant))),
-                          )),
+                          ))),
                     ])),
           ]),
           const SizedBox(height: 12),
@@ -1422,10 +1466,12 @@ class _DatEklePageState extends State<DatEklePage>
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 ErpEntryActions(
                     onAdd: _addKalem,
-                    onBarcode: _addDirekBarkodKalem,
+                    onQuickBarcode: _addHizliBarkodKalemler,
                     onCamera: _kameraIleBarkodOku,
-                    onManual: _addHizliBarkodKalemler),
-                if (_tabCtrl.index > 0) ...[
+                    onEnterBarcode: _addDirekBarkodKalem),
+                if (_tabCtrl.index > 0 ||
+                    _keepLocal ||
+                    _offline.useOfflineData) ...[
                   const SizedBox(height: 8),
                   SizedBox(
                       width: double.infinity,
@@ -1433,43 +1479,18 @@ class _DatEklePageState extends State<DatEklePage>
                       child: PermissionAction(
                           modules: [801],
                           access: Access.write,
+                          child: ErpSaveButton(key: _kaydetButonu,
                           child: FilledButton.icon(
                               onPressed: _showKaydetDialog,
                               icon: const Icon(Icons.save_outlined, size: 18),
-                              label: const Text('Kaydet'))))
+                              label: const Text('Kaydet')))))
                 ],
               ]))));
 
   Widget _buildSectionCard({required List<Widget> children}) =>
-      ErpDesignStyle.modern(context)
-          ? ErpFormSection(children: children)
-          : Container(
-              padding: const EdgeInsets.all(12),
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                  color: _scheme.surface,
-                  borderRadius: BorderRadius.circular(
-                      ErpDesignStyle.modern(context) ? 18 : 16),
-                  boxShadow: [
-                    BoxShadow(
-                        color: Colors.black.withOpacity(0.05),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4))
-                  ]),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: children),
-            );
+      ErpFormSection(children: children);
 
-  Widget _inputLabel(String label) => Padding(
-        padding: const EdgeInsets.only(left: 2, bottom: 4),
-        child: Text(label,
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: _scheme.onSurfaceVariant)),
-      );
+  Widget _inputLabel(String label) => ErpFieldLabel(label);
 
   Widget _buildDropdown<T>(
       {required String label,
@@ -1477,26 +1498,9 @@ class _DatEklePageState extends State<DatEklePage>
       required List<DropdownMenuItem<T>> items,
       required ValueChanged<T?> onChanged}) {
     final safeValue = items.any((e) => e.value == value) ? value : null;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      Container(
-          height: 45,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _scheme.outlineVariant)),
-          child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                  value: safeValue,
-                  items: items,
-                  onChanged: onChanged,
-                  isExpanded: true,
-                  isDense: true,
-                  style: TextStyle(
-                      fontFamily: 'Roboto',
-                      fontSize: 13,
-                      color: _scheme.onSurface)))),
-    ]);
+    return ErpChoiceField<T>(
+      label: label, value: safeValue, items: items, onChanged: onChanged,
+    );
   }
 
   /// Rehber tarzı, tam ekran, kod/ad ile aranabilir seçici (Şube, Referans vb.)
@@ -1566,7 +1570,7 @@ class _DatEklePageState extends State<DatEklePage>
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _inputLabel(label),
       SizedBox(
-          height: 45,
+          height: 48,
           child: TextFormField(
               controller: ctrl,
               readOnly: true,
@@ -1576,9 +1580,9 @@ class _DatEklePageState extends State<DatEklePage>
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                   border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
+                      borderRadius: BorderRadius.circular(13)),
                   enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(13),
                       borderSide: BorderSide(color: _scheme.outlineVariant)),
                   suffixIcon:
                       Icon(icon, size: 18, color: _scheme.onSurfaceVariant)),

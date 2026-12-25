@@ -85,6 +85,7 @@ class FaturahareketDto {
   DepoadresDto? depoadres;
   StokDto? stok;
   StokozelliksabitDto? stokozelliksabit;
+  int? paketadedi;
   OlcubrDto? olcubr;
   OlcubrDto? olcubr2;
   ProjeDto? proje;
@@ -159,6 +160,7 @@ class FaturahareketDto {
       ..depoadres = depoadres
       ..stok = stok
       ..stokozelliksabit = stokozelliksabit
+      ..paketadedi = paketadedi
       ..olcubr = olcubr
       ..olcubr2 = olcubr2
       ..proje = proje
@@ -186,6 +188,7 @@ class FaturahareketDto {
       "tarih": tarih?.toIso8601String(),
       "teslimtarihi": teslimtarihi?.toIso8601String(),
       "miktar": miktar,
+      if (paketadedi != null) "paketadedi": paketadedi,
       "miktar2": miktar2,
       "dovizfiyat": dovizfiyat,
       "fiyat": fiyat,
@@ -237,6 +240,7 @@ class FaturahareketDto {
     depoid = json["Depoid"];
     depoadresid = json["Depoadresid"]?.toString();
     stokid = json["Stokid"];
+    paketadedi = (json["Paketadedi"] as num?)?.toInt();
     stokozelliksabitid = json["Stokozelliksabitid"];
     olcubrid = json["Olcubrid"];
     olcubr2id = json["Olcubr2id"];

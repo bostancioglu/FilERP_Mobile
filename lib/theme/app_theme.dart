@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 import 'theme_controller.dart';
 
@@ -22,6 +23,100 @@ class AppTheme {
 
   static ThemeData build(Brightness brightness,
       {ErpDesign design = ErpDesign.classic}) {
+    final base = _palette(brightness, design);
+    final s = base.colorScheme;
+    final dark = brightness == Brightness.dark;
+    final edge = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide(color: s.outlineVariant),
+    );
+    final shape =
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(15));
+    final fieldFill = Color.alphaBlend(
+        s.primary.withValues(alpha: dark ? .055 : .025), s.surface);
+    ButtonStyle actions(ButtonStyle? style) =>
+        (style ?? const ButtonStyle()).copyWith(
+          backgroundBuilder: ErpMotion.buttonLayer,
+          animationDuration: ErpMotion.feedback,
+          shape: WidgetStatePropertyAll(shape),
+          textStyle: WidgetStatePropertyAll(
+              base.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700)),
+        );
+    return base.copyWith(
+      inputDecorationTheme: base.inputDecorationTheme.copyWith(
+        fillColor: fieldFill,
+        labelStyle:
+            TextStyle(color: s.onSurfaceVariant, fontWeight: FontWeight.w500),
+        hintStyle: TextStyle(color: s.onSurfaceVariant),
+        floatingLabelStyle:
+            WidgetStateTextStyle.resolveWith((states) => TextStyle(
+                color: states.contains(WidgetState.error)
+                    ? s.error
+                    : states.contains(WidgetState.focused)
+                        ? s.primary
+                        : s.onSurfaceVariant,
+                fontWeight: FontWeight.w600)),
+        border: edge,
+        enabledBorder: edge,
+        disabledBorder: edge,
+        focusedBorder:
+            edge.copyWith(borderSide: BorderSide(color: s.primary, width: 1.6)),
+        errorBorder: edge.copyWith(borderSide: BorderSide(color: s.error)),
+        focusedErrorBorder:
+            edge.copyWith(borderSide: BorderSide(color: s.error, width: 1.6)),
+      ),
+      tabBarTheme: base.tabBarTheme
+          .copyWith(indicatorAnimation: TabIndicatorAnimation.elastic),
+      iconButtonTheme: IconButtonThemeData(
+          style: (base.iconButtonTheme.style ?? const ButtonStyle())
+              .copyWith(backgroundBuilder: ErpMotion.buttonLayer)),
+      textButtonTheme: TextButtonThemeData(
+          style: (base.textButtonTheme.style ?? const ButtonStyle())
+              .copyWith(backgroundBuilder: ErpMotion.buttonLayer)),
+      filledButtonTheme:
+          FilledButtonThemeData(style: actions(base.filledButtonTheme.style)),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+          style: actions(base.elevatedButtonTheme.style)),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+          style: actions(base.outlinedButtonTheme.style).copyWith(
+        minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
+        side: WidgetStateProperty.resolveWith((states) => BorderSide(
+            color: states.contains(WidgetState.disabled)
+                ? s.outlineVariant
+                : s.primary.withValues(alpha: .36))),
+      )),
+      dialogTheme:
+          base.dialogTheme.copyWith(surfaceTintColor: Colors.transparent),
+      bottomSheetTheme:
+          base.bottomSheetTheme.copyWith(surfaceTintColor: Colors.transparent),
+    );
+  }
+
+  static ThemeData _palette(Brightness brightness, ErpDesign design) {
+    if (design.isWorkspace) {
+      final dark = brightness == Brightness.dark;
+      final field = design == ErpDesign.pusula;
+      final accent = field
+          ? (dark ? const Color(0xFF5EF2CB) : const Color(0xFF006B59))
+          : (dark ? const Color(0xFF9AC5FF) : const Color(0xFF124FC4));
+      final palette =
+          ColorScheme.fromSeed(seedColor: accent, brightness: brightness)
+              .copyWith(
+        primary: accent,
+        onPrimary: dark ? const Color(0xFF081729) : Colors.white,
+        surface: dark ? const Color(0xFF1B293D) : Colors.white,
+        onSurface: dark ? const Color(0xFFF2F6FF) : const Color(0xFF10203B),
+        onSurfaceVariant:
+            dark ? const Color(0xFFBBC9DD) : const Color(0xFF52647A),
+        outlineVariant:
+            dark ? const Color(0xFF34475F) : const Color(0xFFDDE5EE),
+      );
+      return _modern(brightness, palette).copyWith(
+        extensions: [ErpDesignStyle(design)],
+        scaffoldBackgroundColor:
+            dark ? const Color(0xFF0D1728) : const Color(0xFFF3F6FA),
+      );
+    }
     final modern = design == ErpDesign.modern;
     final accent = modern ? const Color(0xFF3949AB) : brand;
     final dark = brightness == Brightness.dark;
@@ -55,6 +150,7 @@ class AppTheme {
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
     return ThemeData(
+      pageTransitionsTheme: ErpMotion.transitions,
       extensions: const [ErpDesignStyle(ErpDesign.classic)],
       useMaterial3: true,
       fontFamily: 'Roboto',
@@ -125,7 +221,7 @@ class AppTheme {
 
   static ThemeData _modern(Brightness brightness, ColorScheme scheme) {
     final dark = brightness == Brightness.dark;
-    final base = build(brightness);
+    final base = _palette(brightness, ErpDesign.classic);
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
     final fieldShape = OutlineInputBorder(

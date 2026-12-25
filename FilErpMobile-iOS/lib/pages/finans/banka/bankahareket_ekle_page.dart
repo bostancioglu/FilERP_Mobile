@@ -1,3 +1,5 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
 import '../../../widgets/finance_extra_fields.dart';
 import '../../../widgets/erp_record_fields.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -91,6 +93,7 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
       controller: _expense, lookup: financeFieldChoices, prefix: 'movement');
   bool _loading = true;
   bool _saving = false;
+  String? _savedLabel;
 
   List<BankahesapDto> _hesaplar = [];
   List<DovizDto> _dovizler = [];
@@ -335,11 +338,12 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
   }
 
   void _normalizeBelgeNo() {
+    if (_isEdit) return; // kayıtlı numara değişmez
     final raw = _belgeNoCtrl.text.trim();
     if (raw.isEmpty) return;
     final n = int.tryParse(raw.replaceAll(RegExp(r'[^\d]'), ''));
     if (n != null) {
-      final fmt = n.toString().padLeft(8, '0');
+      final fmt = n.toString().padLeft(9, '0');
       _belgeNoCtrl.text = fmt;
     }
   }
@@ -392,7 +396,10 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
       return;
     }
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _savedLabel = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
@@ -459,7 +466,8 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
             'body': upd.toJson(),
           });
           if (!mounted) return;
-          UiFeedback.showSuccess(
+          setState(() => _savedLabel = 'Cihaza kaydedildi');
+          await UiFeedback.showSuccess(
             context,
             internetYokUpd
                 ? "İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek"
@@ -483,7 +491,9 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
           ..islemtipi = _seciliIslemTipi
           ..belgeseri = _seciliSeri
           ..belgeyil = _seciliYil
-          ..belgeno = _belgeNoCtrl.text.trim()
+          ..belgeno = _isEdit
+              ? _belgeNoCtrl.text.trim()
+              : belgeNoTamamla(_belgeNoCtrl.text)
           ..belgeserino = '${_seciliSeri ?? ''}$_seciliYil'
           ..belgeturu = BelgeTuruCouples.bankaHareket
           ..originalflag = true
@@ -530,7 +540,8 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
             'body': _dto.toJson(),
           });
           if (!mounted) return;
-          UiFeedback.showSuccess(
+          setState(() => _savedLabel = 'Cihaza kaydedildi');
+          await UiFeedback.showSuccess(
             context,
             internetYok
                 ? "İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek"
@@ -544,7 +555,8 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
       }
 
       if (!mounted) return;
-      UiFeedback.showSuccess(
+      setState(() => _savedLabel = 'Kaydedildi');
+      await UiFeedback.showSuccess(
           context, _isEdit ? 'Hareket güncellendi.' : 'Hareket kaydedildi.',
           autoPop: true);
     } catch (e) {
@@ -1171,7 +1183,9 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
         child: PermissionAction(
             modules: [1004],
             access: Access.write,
-            child: ElevatedButton.icon(
+            child: _saving
+                ? ErpSaveStatus(done: _savedLabel != null, success: _savedLabel ?? 'Kaydedildi')
+                : ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: _scheme.primary,
                 foregroundColor: _scheme.onPrimary,
@@ -1179,23 +1193,15 @@ class _BankahareketEklePageState extends State<BankahareketEklePage> {
                     borderRadius: BorderRadius.circular(14)),
                 elevation: 0,
               ),
-              icon: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
-                  : Icon(_isEdit ? Icons.save_rounded : Icons.add_rounded,
+              icon: Icon(_isEdit ? Icons.save_rounded : Icons.add_rounded,
                       size: 20),
               label: Text(
-                  _saving
-                      ? 'Kaydediliyor...'
-                      : (_isEdit ? 'Güncelle' : 'Kaydet'),
+                  (_isEdit ? 'Güncelle' : 'Kaydet'),
                   style: const TextStyle(
                       fontFamily: 'Roboto',
                       fontSize: 15,
                       fontWeight: FontWeight.w600)),
-              onPressed: _saving ? null : _save,
+              onPressed: _save,
             )),
       );
 }

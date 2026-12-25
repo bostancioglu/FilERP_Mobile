@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import 'package:FilERP/widgets/corporate_menu_icon.dart';
 import '../../widgets/erp_page_style.dart';
@@ -24,15 +25,19 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
   Color get _kBg => Theme.of(context).scaffoldBackgroundColor;
 
   final _svc = BluetoothPrintService.instance;
+  final _settings = YaziciSablonService.instance;
 
   String? _savedMac;
   String? _savedName;
+  var _printerLanguage = BluetoothPrinterLanguage.escPos;
+  bool _savingPrinterSettings = false;
   bool _isConnected = false;
   bool _isConnecting = false;
   bool _isPrinting = false;
   bool _isLoadingDevices = false;
   int _kagitEni = 80;
   int _satirGen = 32;
+  var _faturaFisBosluklari = (ust: 1, alt: 1);
   bool _permissionDenied = false;
   String? _customLogoPath;
 
@@ -49,15 +54,36 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
     await _loadSaved();
     await _loadPaired();
     await _checkConnection();
-    final eni = await YaziciSablonService.instance.getKagitEni();
-    final gen = await YaziciSablonService.instance.getSatirGenisligi();
+    await _loadPaperSettings();
     final logo = await YaziciSablonService.instance.getCustomLogoPath();
     if (mounted)
       setState(() {
-        _kagitEni = eni;
-        _satirGen = gen;
         _customLogoPath = logo;
       });
+  }
+
+  Future<void> _loadPaperSettings() async {
+    final paper = await _settings.getKagitEni();
+    final columns = await _settings.getSatirGenisligi();
+    final bosluklar = await _settings.getFaturaFisBosluklari();
+    if (!mounted) return;
+    setState(() {
+      _kagitEni = paper;
+      _satirGen = columns;
+      _faturaFisBosluklari = bosluklar;
+    });
+  }
+
+  Future<void> _savePaperSettings(Future<void> Function() save) async {
+    setState(() => _savingPrinterSettings = true);
+    try {
+      await save();
+      await _loadPaperSettings();
+    } catch (_) {
+      _snack('Baskı ayarları kaydedilemedi', false);
+    } finally {
+      if (mounted) setState(() => _savingPrinterSettings = false);
+    }
   }
 
   Future<void> _requestPermissions() async {
@@ -79,10 +105,12 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
   Future<void> _loadSaved() async {
     final mac = await _svc.getSavedMac();
     final name = await _svc.getSavedName();
+    final language = await _svc.getPrinterLanguage();
     if (mounted)
       setState(() {
         _savedMac = mac;
         _savedName = name;
+        _printerLanguage = language;
       });
   }
 
@@ -144,21 +172,47 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
     await _svc.savePrinter(device.macAdress, device.name);
     // Önceki bağlantıyı kapat
     if (_isConnected) await _svc.disconnect();
+    final language = await _svc.getPrinterLanguage();
+    await _loadPaperSettings();
+    if (!mounted) return;
     setState(() {
       _savedMac = device.macAdress;
+      _printerLanguage = language;
       _savedName = device.name;
       _isConnected = false;
     });
     _snack('Yazıcı seçildi: ${device.name}', true);
   }
 
+  Future<void> _changePrinterLanguage(BluetoothPrinterLanguage? language) async {
+    if (language == null || language == _printerLanguage) return;
+    setState(() => _savingPrinterSettings = true);
+    var saved = false;
+    try {
+      saved = await _svc.setPrinterLanguage(language);
+      if (saved) await _loadPaperSettings();
+    } catch (_) {
+      saved = false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _savingPrinterSettings = false;
+          if (saved) _printerLanguage = language;
+        });
+        if (!saved) _snack('Yazıcı dili kaydedilemedi', false);
+      }
+    }
+  }
+
   Future<void> _removePrinter() async {
     if (_isConnected) await _svc.disconnect();
     await _svc.clearPrinter();
+    await _loadPaperSettings();
     if (mounted) {
       setState(() {
         _savedMac = null;
         _savedName = null;
+        _printerLanguage = BluetoothPrinterLanguage.escPos;
         _isConnected = false;
       });
     }
@@ -261,17 +315,11 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
               final sel = _kagitEni == mm;
               return Expanded(
                 child: GestureDetector(
-                  onTap: () async {
-                    final gen = mm >= 80 ? 48 : 32;
-                    setState(() {
-                      _kagitEni = mm;
-                      _satirGen = gen;
-                    });
-                    await YaziciSablonService.instance.setKagitEni(mm);
-                    await YaziciSablonService.instance.setSatirGenisligi(gen);
-                  },
+                  onTap: _savingPrinterSettings || _isPrinting
+                      ? null
+                      : () => _savePaperSettings(() => _settings.setKagitEni(mm)),
                   child: AnimatedContainer(
-                    duration: Duration(milliseconds: 150),
+                    duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 150),
                     margin: EdgeInsets.only(right: mm == 58 ? 8 : 0),
                     padding: EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
@@ -323,12 +371,9 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
               Row(children: [
                 _stepBtn(
                     Icons.remove_rounded,
-                    _satirGen > 20
-                        ? () async {
-                            setState(() => _satirGen--);
-                            await YaziciSablonService.instance
-                                .setSatirGenisligi(_satirGen);
-                          }
+                    !_savingPrinterSettings && !_isPrinting && _satirGen > 20
+                        ? () => _savePaperSettings(
+                            () => _settings.setSatirGenisligi(_satirGen - 1))
                         : null),
                 Container(
                   width: 44,
@@ -342,18 +387,29 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
                 ),
                 _stepBtn(
                     Icons.add_rounded,
-                    _satirGen < 64
-                        ? () async {
-                            setState(() => _satirGen++);
-                            await YaziciSablonService.instance
-                                .setSatirGenisligi(_satirGen);
-                          }
+                    !_savingPrinterSettings &&
+                            !_isPrinting &&
+                            _satirGen < YaziciSablonService.maxSatirGenisligi(
+                                _kagitEni, _printerLanguage)
+                        ? () => _savePaperSettings(
+                            () => _settings.setSatirGenisligi(_satirGen + 1))
                         : null),
               ]),
             ]),
           ),
 
           SizedBox(height: 8),
+
+          _sectionCard(
+            icon: Icons.format_line_spacing_rounded,
+            title: 'Satış Faturası Fiş Boşluğu',
+            child: Column(children: [
+              _faturaBoslukSecimi('Üst boşluk', ust: true),
+              _faturaBoslukSecimi('Alt boşluk', ust: false),
+            ]),
+          ),
+
+          const SizedBox(height: 8),
 
           // ── Yazıcı Logosu ──
           _sectionCard(
@@ -527,12 +583,33 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
               style: TextStyle(fontSize: 11, color: _scheme.onSurfaceVariant)),
           PopupMenuButton<String>(
               tooltip: 'Yazıcı İşlemleri',
+              enabled: !_savingPrinterSettings,
               onSelected: (_) => _removePrinter(),
               itemBuilder: (_) => [
                     const PopupMenuItem(
                         value: 'remove', child: Text('Yazıcıyı Kaldır'))
                   ]),
         ]),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<BluetoothPrinterLanguage>(
+          key: ValueKey((_savedMac, _printerLanguage)),
+          initialValue: _printerLanguage,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Yazıcı Dili'),
+          items: const [
+            DropdownMenuItem(
+              value: BluetoothPrinterLanguage.escPos,
+              child: Text('ESC/POS'),
+            ),
+            DropdownMenuItem(
+              value: BluetoothPrinterLanguage.tspl,
+              child: Text('TSC / TSPL'),
+            ),
+          ],
+          onChanged: _isPrinting || _savingPrinterSettings
+              ? null
+              : _changePrinterLanguage,
+        ),
         const SizedBox(height: 8),
         Wrap(spacing: 8, runSpacing: 4, children: [
           OutlinedButton.icon(
@@ -548,7 +625,9 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
                       ? 'Bağlantıyı Kes'
                       : 'Bağlan')),
           TextButton.icon(
-              onPressed: _isConnected && !_isPrinting ? _testPrint : null,
+              onPressed: _isConnected && !_isPrinting && !_savingPrinterSettings
+                  ? _testPrint
+                  : null,
               icon: const Icon(Icons.print_outlined, size: 16),
               label: Text(_isPrinting ? 'Yazdırılıyor' : 'Test Yazdır')),
         ]),
@@ -572,7 +651,7 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
       children: _pairedDevices.map((device) {
         final isSelected = device.macAdress == _savedMac;
         return InkWell(
-          onTap: () => _selectDevice(device),
+          onTap: _savingPrinterSettings ? null : () => _selectDevice(device),
           borderRadius: BorderRadius.circular(10),
           child: Container(
             margin: EdgeInsets.only(bottom: 8),
@@ -657,6 +736,28 @@ class _YaziciAyarlarPageState extends State<YaziciAyarlarPage> {
       }).toList(),
     );
   }
+
+  Widget _faturaBoslukSecimi(String etiket, {required bool ust}) => Row(
+        children: [
+          Expanded(child: Text(etiket)),
+          DropdownButton<int>(
+            key: ValueKey(etiket),
+            value: ust ? _faturaFisBosluklari.ust : _faturaFisBosluklari.alt,
+            items: [
+              for (var i = 0; i <= YaziciSablonService.maxFisBoslukSatiri; i++)
+                DropdownMenuItem(value: i, child: Text('$i satır')),
+            ],
+            onChanged: _savingPrinterSettings || _isPrinting
+                ? null
+                : (satir) {
+                    if (satir == null) return;
+                    _savePaperSettings(
+                      () => _settings.setFaturaFisBoslugu(ust: ust, satir: satir),
+                    );
+                  },
+          ),
+        ],
+      );
 
   Widget _stepBtn(IconData icon, VoidCallback? onTap) => Material(
         color: onTap != null

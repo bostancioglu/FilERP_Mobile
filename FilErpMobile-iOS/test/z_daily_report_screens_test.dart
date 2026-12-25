@@ -26,7 +26,8 @@ void main() {
         testWidgets(
             '${z ? 'z_report' : 'daily_summary'} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({'token_final': 'preview'});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          SharedPreferences.setMockInitialValues({'token_final': 'fixture.$claims.signature'});
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -111,6 +112,7 @@ void main() {
                       data = [
                         {
                           'Id': 'a',
+                          'Kayityapankulid': 17,
                           'Tarih': date,
                           'Giriscikis': 1,
                           'Tutar': 2400,
@@ -120,6 +122,7 @@ void main() {
                         },
                         {
                           'Id': 'b',
+                          'Kayityapankulid': 17,
                           'Tarih': date,
                           'Giriscikis': 2,
                           'Tutar': 500,
@@ -127,6 +130,7 @@ void main() {
                         },
                         {
                           'Id': 'c',
+                          'Kayityapankulid': 17,
                           'Tarih': '2000-01-01',
                           'Giriscikis': 1,
                           'Tutar': 99999,
@@ -140,6 +144,7 @@ void main() {
                       data = [
                         {
                           'Id': 'doc1',
+                          'Kayityapankulid': 17,
                           'Tarih': date,
                           'Belgedurum': 1,
                           'Belgeserino': 'SF2026000000001',
@@ -147,6 +152,7 @@ void main() {
                         },
                         {
                           'Id': 'draft',
+                          'Kayityapankulid': 17,
                           'Tarih': date,
                           'Belgedurum': 0,
                           'Geneltoplam': 99999

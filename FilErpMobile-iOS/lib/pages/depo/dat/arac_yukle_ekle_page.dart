@@ -1,9 +1,18 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/widgets/erp_form_field.dart';
+import '../../../helpers/arac_yukleme_barkod_adedi.dart';
+import '../../../helpers/barcode_read_feedback.dart';
+import '../../../helpers/terminal_barcode_keys.dart';
+import '../../../helpers/weighted_barcode_helper.dart';
 import '../../../helpers/warehouse_line_fields.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/erp_page_style.dart';
+import '../../../widgets/erp_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,41 +27,45 @@ import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/plasiyer/plasiyer_dto.dart';
 import '../../../models/entities/referans/referans_dto.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
-import '../../../services/depo/depo_service.dart';
 import '../../../services/depo/dat/dat_service.dart';
-import '../../../services/yonetim/belgeseri_service.dart';
-import '../../../services/proje/proje_service.dart';
-import '../../../services/plasiyer/plasiyer_service.dart';
-import '../../../services/referans/referans_service.dart';
-import '../../../services/stok/stok_service.dart';
+import '../../../services/rapor/rapor_service.dart';
 import '../../../services/offline/offline_service.dart';
+import '../../../services/yazici/bluetooth_print_service.dart' show AracYuklemeSatir;
 import '../../../helpers/ui_feedback.dart';
+import '../../../helpers/response.dart';
 import '../../../helpers/arac_yukleme_fis_helper.dart';
 import '../../../helpers/varsayilan_proje_helper.dart';
 import '../../../helpers/varsayilan_depo_helper.dart';
-import '../../../helpers/plasiyer_depo_helper.dart';
 import '../../../helpers/kullanici_plasiyer_helper.dart';
 import '../../../helpers/hata_sesi.dart';
 import '../../../helpers/number_format_helper.dart';
 import '../../../helpers/belge_turu_couples.dart';
 import '../../../widgets/dat/dat_kalem_form_sheet.dart';
+import '../../../widgets/barcode_keyboard_field.dart';
 import '../../../widgets/quick_barcode_scan_sheet.dart';
 import '../../../widgets/barcode_scanner_sheet.dart';
 import '../../../widgets/erp_selector.dart';
-import '../../../services/yazici/bluetooth_print_service.dart';
 
 class AracYukleEklePage extends StatefulWidget {
   final String? datId;
 
   /// Offline kuyruktaki bir kaydı düzenlemek için kullanılır
   final OfflineQueueItem? queueItem;
-  const AracYukleEklePage({super.key, this.datId, this.queueItem});
+  final bool aracBosaltma;
+
+  const AracYukleEklePage({
+    super.key,
+    this.datId,
+    this.queueItem,
+    this.aracBosaltma = false,
+  });
   @override
   State<AracYukleEklePage> createState() => _AracYukleEklePageState();
 }
 
 class _AracYukleEklePageState extends State<AracYukleEklePage>
     with SingleTickerProviderStateMixin {
+  final _kaydetButonu = GlobalKey<ErpSaveButtonState>();
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _positive => Theme.of(context).brightness == Brightness.dark
       ? Color(0xFF6EE7B7)
@@ -64,6 +77,14 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
 
   late TabController _tabCtrl;
   final _svc = DatService();
+  final _offline = OfflineService.instance;
+  late final String _localNumber =
+      'Y-${DateTime.now().microsecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+  bool _localDocument = false;
+  bool _ownsQueueEditor = false;
+  bool _savingLocally = false;
+
+  bool get _keepLocal => _localDocument || widget.queueItem != null;
 
   bool _loading = true;
   String? _yeniDatId;
@@ -82,9 +103,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   final List<DathareketDto> _kalemler = [];
 
   // Terminal barkod
-  final StringBuffer _barkodBuffer = StringBuffer();
-  DateTime? _sonTus;
-  static const _barkodTimeout = Duration(milliseconds: 80);
+  final _terminalBarcodeKeys = TerminalBarcodeKeys();
 
   final _belgeNoCtrl = TextEditingController();
   final _tarihCtrl = TextEditingController();
@@ -92,8 +111,21 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   final _aciklamaCtrl = TextEditingController();
 
   KullaniciPlasiyer _kp = KullaniciPlasiyer();
-  int? _merkezDepoId; // çıkış (merkez) deposu varsayılanı
-  int? _plasiyerDepoId; // sevk (plasiyer / araç) deposu varsayılanı
+  int? _merkezDepoId;
+  int? _plasiyerDepoId;
+
+  bool get _bosalt => widget.aracBosaltma;
+  AracTransferTuru get _aracTuru =>
+      _bosalt ? AracTransferTuru.bosaltma : AracTransferTuru.yukleme;
+  bool get _bosaltmaTamamlandi => _bosalt && _dat.belgedurum == 1;
+  String get _belgeAdi => _bosalt ? 'Araç Boşaltma' : 'Araç Yükleme';
+  int? get _cikisDepoId => _bosalt ? _plasiyerDepoId : _merkezDepoId;
+  int? get _girisDepoId => _bosalt ? _merkezDepoId : _plasiyerDepoId;
+  List<DepoDto> get _merkezDepolari => _bosalt ? _gidecekDepolar : _depolar;
+  List<DepoDto> get _aracDepolari => _bosalt ? _depolar : _gidecekDepolar;
+
+  List<DepoDto> _kalemDepolari(List<DepoDto> depolar, int? id) =>
+      _bosalt ? depolar.where((depo) => depo.id == id).toList() : depolar;
 
   /// Bu ekranda hata olunca yüksek sesli uyarı da çalar (gürültülü ortam / el terminali).
   void _hata(String m) {
@@ -126,7 +158,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       ].join(_ayirac);
 
   bool get _degisiklikVar =>
-      !_loading && _ilkImza.isNotEmpty && _imza() != _ilkImza;
+      !_bosaltmaTamamlandi && !_loading && _ilkImza.isNotEmpty &&
+      _imza() != _ilkImza;
 
   /// Sunucuya henüz yazılmamış bir şey var mı (kaydedilmemiş kalem veya üst bilgi değişikliği)?
   bool get _kaydedilmemisVar =>
@@ -149,7 +182,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       title: 'Sayfadan Çık',
       message: kaybolur
           ? 'Kaydedilmemiş bilgiler var. Çıkarsanız kaybolacak. Çıkmak istiyor musunuz?'
-          : 'Araç yükleme taslak olarak kaydedildi ancak tamamlanmadı. Çıkmak istiyor musunuz?',
+          : '$_belgeAdi taslak olarak kaydedildi ancak tamamlanmadı. Çıkmak istiyor musunuz?',
       confirmLabel: 'Çık',
       cancelLabel: 'Kal',
       destructive: kaybolur,
@@ -160,7 +193,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 2, vsync: this);
+    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
+    _tabCtrl = TabController(length: 2, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -173,17 +207,14 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     _aciklamaCtrl.addListener(() {
       if (mounted) setState(() {});
     });
+    final item = widget.queueItem;
+    if (item != null) _ownsQueueEditor = _offline.startDatEdit(item.localId);
     _loadLookups();
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
-  }
-
-  @override
   void dispose() {
+    if (_ownsQueueEditor) _offline.endDatEdit(widget.queueItem!.localId);
     HardwareKeyboard.instance.removeHandler(_terminalBarkodHandler);
     _tabCtrl.dispose();
     _belgeNoCtrl.dispose();
@@ -203,54 +234,32 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       final token = prefs.getString("token_final") ?? "";
       final subeId = prefs.getInt("sube_id") ?? 0;
 
-      List<BelgeSeriDto> belgeSeriListesi = [];
-      List<DepoDto> depolar = [];
-      List<ProjeDto> projeler = [];
-      List<PlasiyerDto> plasiyerler = [];
-      List<ReferansDto> referanslar = [];
-      List<StokListDto> stoklar = [];
-
-      try {
-        belgeSeriListesi = await BelgeSeriService()
-            .getAll(token, BelgeTuruCouples.depolarArasiTransfer);
-      } catch (e) {
-        debugPrint(">>> belgeSeri HATA: $e");
-      }
-      try {
-        depolar = await _svc.getDepoListBySubeId(token, subeId);
-      } catch (e) {
-        debugPrint(">>> depolar HATA: $e");
-      }
-      try {
-        projeler = (await ProjeService().getProjeList(token))
-            .where((p) => p.tur == 3)
-            .toList()
-          ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
-      } catch (e) {
-        debugPrint(">>> projeler HATA: $e");
-      }
-      try {
-        plasiyerler = await PlasiyerService().getPlasiyerler(token);
-      } catch (e) {
-        debugPrint(">>> plasiyerler HATA: $e");
-      }
-      try {
-        referanslar = await ReferansService().getAll(token);
-      } catch (e) {
-        debugPrint(">>> referanslar HATA: $e");
-      }
-      try {
-        stoklar = await StokService().getStokList(token);
-      } catch (e) {
-        debugPrint(">>> stoklar HATA: $e");
+      final offline = _offline.useOfflineData;
+      Future<List<T>> lookUp<T>(Future<List<T>> Function() load) async {
+        try {
+          return await load();
+        } catch (_) {
+          return <T>[];
+        }
       }
 
-      final belgeSeriListesiF = belgeSeriListesi;
-      final depolarF = depolar;
-      final projelerF = projeler;
-      final plasiyerlerF = plasiyerler;
-      final referanslarF = referanslar;
-      final stoklarF = stoklar;
+      final (
+        belgeSeriListesiF,
+        depolarF,
+        projeler,
+        plasiyerlerF,
+        referanslarF,
+        stoklarF,
+      ) = await (
+        lookUp(() => _svc.getSeries(token, offline: offline)),
+        lookUp(() => _svc.getDepoListBySubeId(token, subeId, offline: offline)),
+        lookUp(() => _svc.getProjects(token, offline: offline)),
+        lookUp(() => _svc.getSalespeople(token, offline: offline)),
+        lookUp(() => _svc.getReferences(token, offline: offline)),
+        lookUp(() => _svc.getStocks(token, offline: offline)),
+      ).wait;
+      final projelerF = projeler.where((p) => p.tur == 3).toList()
+        ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
 
       _kp = await KullaniciPlasiyerHelper.getir();
       final varsayilanProjeId = await VarsayilanProjeHelper.pickFrom(projelerF);
@@ -262,7 +271,6 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         _plasiyerler = plasiyerlerF;
         _referanslar = referanslarF;
         _stoklar = stoklarF;
-        _loading = false;
         if (projelerF.isNotEmpty && _dat.projeid == null)
           _dat.projeid = varsayilanProjeId;
         // Plasiyer kullanıcıda kendi plasiyeri (kilitli); diğerlerinde ilk plasiyer ATANMAZ, seçilir.
@@ -284,7 +292,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       } else if (widget.datId != null) {
         await _loadMevcutDat(token);
       } else {
-        if (_seciliSeri != null) _fetchYeniDatNo();
+        await _fetchYeniDatNo();
         // Gideceği şube default seçildiyse depolarını yükle
         if (_dat.gidecegisubeid != null) {
           await _loadGidecekDepolar(_dat.gidecegisubeid!);
@@ -293,7 +301,11 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       // Kayıtlı belge açıldıysa varsayılan depolar belgenin kendi kalemlerinden alınır
       await _depoVarsayilanlariniBelirle(token,
           kalemlerdenAl: widget.datId != null || widget.queueItem != null);
-      if (mounted) setState(() => _ilkImza = _imza());
+      if (mounted)
+        setState(() {
+          _loading = false;
+          _ilkImza = _imza();
+        });
     } catch (e, stack) {
       debugPrint(">>> loadLookups HATA: $e\n$stack");
       if (mounted) {
@@ -303,34 +315,27 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     }
   }
 
-  /// Çıkış deposu = merkez, Sevk (giriş) deposu = plasiyerin deposu.
-  /// Plasiyer deposu: depo kartında "Plasiyer deposu" işaretli ve plasiyeri bu kişi olan depo (tam depo listesi yetki
-  /// ister); yoksa plasiyer kullanıcının Ayarlar > Varsayılan Depo seçimi kullanılır.
   Future<void> _depoVarsayilanlariniBelirle(String token,
       {bool kalemlerdenAl = false}) async {
     final pid = _dat.plasiyerid;
-    int? plasiyerDepo;
-    if (pid != null) {
-      // Tam depo listesi → yetki yoksa Depo/Search ile okunur (Ayarlar yedeği aşağıda)
-      plasiyerDepo = await PlasiyerDepoHelper.getId(token, pid);
-    }
     final varsayilan = await VarsayilanDepoHelper.getSecilenId();
-    if (plasiyerDepo == null &&
-        _kp.kilitli &&
-        varsayilan != null &&
-        _gidecekDepolar.any((d) => d.id == varsayilan)) {
-      plasiyerDepo = varsayilan;
-    }
-    int? merkez;
-    if (varsayilan != null &&
-        varsayilan != plasiyerDepo &&
-        _depolar.any((d) => d.id == varsayilan)) {
-      merkez = varsayilan;
-    }
-    merkez ??= _depolar
-        .where((d) => d.id != null && d.id != plasiyerDepo)
-        .firstOrNull
-        ?.id;
+    final varsayilanCikis = await VarsayilanDepoHelper.getCikisId(_merkezDepolari);
+    final otomatikSevk = pid == null ||
+            _aracDepolari
+                .any((depo) => depo.id != null && depo.id == varsayilan)
+        ? null
+        : await _svc.getVehicleDepot(token, pid,
+            offline: _offline.useOfflineData);
+    if (!mounted || pid != _dat.plasiyerid) return;
+    final depolar = VarsayilanDepoHelper.aracDepolariniSec(
+      cikisDepolari: _merkezDepolari,
+      sevkDepolari: _aracDepolari,
+      plasiyerDeposu: otomatikSevk,
+      varsayilanDepo: varsayilan,
+      varsayilanCikis: varsayilanCikis,
+    );
+    var merkez = depolar.cikis;
+    var plasiyerDepo = depolar.sevk;
     if (kalemlerdenAl) {
       // Kayıtlı taslakta çıkış / sevk deposu belgenin kendi kalemlerinde yazılıdır; yetki ya da
       // şube filtresi yüzünden otomatik bulunamasa da bunlar esas alınır.
@@ -338,8 +343,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
           _kalemler.map((k) => k.cikacagidepoid).whereType<int>().firstOrNull;
       final sevk =
           _kalemler.map((k) => k.gidecegidepoid).whereType<int>().firstOrNull;
-      if (cikis != null) merkez = cikis;
-      if (sevk != null) plasiyerDepo = sevk;
+      merkez = (_bosalt ? sevk : cikis) ?? merkez;
+      plasiyerDepo = (_bosalt ? cikis : sevk) ?? plasiyerDepo;
     }
     if (mounted) {
       setState(() {
@@ -357,17 +362,20 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   DathareketDto _yeniKalemSablonu() => DathareketDto()
     ..belgeturu = _dat.belgeturu ?? BelgeTuruCouples.depolarArasiTransfer
     ..projeid = _dat.projeid
-    ..cikacagidepoid = _merkezDepoId
-    ..gidecegidepoid = _plasiyerDepoId;
+    ..cikacagidepoid = _cikisDepoId
+    ..gidecegidepoid = _girisDepoId;
 
   bool _dinamikMi(List<DepoDto> liste, int? id) =>
       liste.any((d) => d.id == id && d.dinamikdepo == true);
 
   /// Hızlı / barkodla ekleme kalem formunu atladığı için depolar önceden belli olmalı.
   bool _depoVarsayilanlariHazir() {
-    if (_merkezDepoId != null && _plasiyerDepoId != null) return true;
-    _hata(
-        'Plasiyer deposu bulunamadı. Önce plasiyeri seçin ya da "Kalem Ekle" ile depoları elle seçin.');
+    if (_merkezDepoId != null &&
+        _plasiyerDepoId != null &&
+        _merkezDepoId != _plasiyerDepoId) return true;
+    _hata(_plasiyerDepoId == null
+        ? 'Ayarlar’dan Plasiyer Depo seçin.'
+        : 'Ayarlar’dan farklı bir Merkez Depo seçin.');
     return false;
   }
 
@@ -389,10 +397,12 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         _dat.belgeturu =
             mevcut.belgeturu ?? BelgeTuruCouples.depolarArasiTransfer;
         _dat.belgeyil = mevcut.belgeyil;
+        _dat.belgeserino = mevcut.belgeserino;
+        _dat.belgedurum = mevcut.belgedurum;
         _dat.belgeno = mevcut.belgeno;
         _dat.tarih = mevcut.tarih;
         _dat.teslimtarihi = mevcut.teslimtarihi;
-        _dat.aciklama = mevcut.aciklama;
+        _dat.aciklama = _aracTuru.notuAyir(mevcut.aciklama);
 
         _seciliSeri = mevcut.belgeseri;
         _seciliYil = mevcut.belgeyil ?? DateTime.now().year;
@@ -400,7 +410,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         _belgeNoCtrl.text = mevcut.belgeno ?? '';
         _tarihCtrl.text = _fmtDate(mevcut.tarih);
         _teslimTarihCtrl.text = _fmtDate(mevcut.teslimtarihi);
-        _aciklamaCtrl.text = mevcut.aciklama ?? '';
+        _aciklamaCtrl.text = _dat.aciklama ?? '';
 
         // Kalemler
         _kalemler.clear();
@@ -414,7 +424,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       _kalemDepolariniListeyeEkle();
     } catch (e, stack) {
       debugPrint(">>> loadMevcutDat HATA: $e\n$stack");
-      if (mounted) _hata("Araç yükleme yüklenemedi: $e");
+      if (mounted) _hata("$_belgeAdi yüklenemedi: $e");
     }
   }
 
@@ -455,14 +465,19 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
           dat['belgeturu'] as int? ?? BelgeTuruCouples.depolarArasiTransfer;
       _seciliSeri = dat['belgeseri'] as String?;
       _seciliYil = dat['belgeyil'] as int? ?? DateTime.now().year;
-      _dat.belgeno = dat['belgeno'] as String?;
+      _localDocument = true;
+      final savedNumber = dat['belgeno'] as String?;
+      _dat.belgeno = savedNumber == null || savedNumber.isEmpty
+          ? _localNumber
+          : savedNumber;
       _dat.tarih = dat['tarih'] != null
           ? DateTime.tryParse(dat['tarih'] as String)
           : DateTime.now();
       _dat.teslimtarihi = dat['teslimtarihi'] != null
           ? DateTime.tryParse(dat['teslimtarihi'] as String)
           : DateTime.now();
-      _dat.aciklama = dat['aciklama'] as String?;
+      final aciklama = dat['aciklama'] as String?;
+      _dat.aciklama = _aracTuru.notuAyir(aciklama);
 
       _belgeNoCtrl.text = _dat.belgeno ?? '';
       _tarihCtrl.text = _fmtDate(_dat.tarih);
@@ -477,7 +492,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         // Stok adını _stoklar listesinden bul
         if (k.stokid != null) {
           final s = _stoklar.where((s) => s.Id == k.stokid).firstOrNull;
-          if (s != null) k.stok = StokDto(Id: s.Id, Kod: s.Kod, Ad: s.Ad);
+          if (s != null && k.stok == null) {
+            k.stok = StokDto(Id: s.Id, Kod: s.Kod, Ad: s.Ad);
+          }
         }
         _kalemler.add(k);
       }
@@ -492,7 +509,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final list = await _svc.getDepoListBySubeId(token, subeId);
+      final list = await _svc.getDepoListBySubeId(token, subeId,
+          offline: _offline.useOfflineData);
       if (mounted) setState(() => _gidecekDepolar = list);
     } catch (e) {}
   }
@@ -500,18 +518,37 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   // TODO(arac-yukle): Belge no burada DAT ile aynı mantıkla (seri+yıl
   // sıradaki no) çekiliyor — kullanıcı Araç Yükleme için farklı bir belge no
   // kaynağı tarif edecek, o geldiğinde bu metod güncellenecek.
+  void _useLocalNumber() {
+    if (_yeniDatId != null || _keepLocal) return;
+    setState(() {
+      _localDocument = true;
+      _dat.belgeno = _localNumber;
+      _belgeNoCtrl.text = _localNumber;
+    });
+  }
+
   Future<void> _fetchYeniDatNo() async {
-    if (_seciliSeri == null) return;
+    if (_keepLocal) return;
+    final seri = _seciliSeri;
+    if (_offline.useOfflineData || seri == null || seri.trim().isEmpty) {
+      if (mounted) _useLocalNumber();
+      return;
+    }
+    final yil = _seciliYil;
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final no = await _svc.getNewDatNo(token, _seciliSeri!, _seciliYil);
-      if (mounted)
+      final no = await _svc.getNewDatNo(token, seri, yil);
+      if (mounted && !_keepLocal && _seciliSeri == seri && _seciliYil == yil) {
         setState(() {
           _dat.belgeno = no;
           _belgeNoCtrl.text = no;
         });
-    } catch (_) {}
+      }
+    } catch (_) {
+      if (mounted && _seciliSeri == seri && _seciliYil == yil)
+        _useLocalNumber();
+    }
   }
 
   Future<void> _pickDate(
@@ -542,30 +579,23 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         "belgeturu": _dat.belgeturu ?? BelgeTuruCouples.depolarArasiTransfer,
         "tarih": _dat.tarih?.toIso8601String(),
         "teslimtarihi": _dat.teslimtarihi?.toIso8601String(),
-        "aciklama": _dat.aciklama,
+        "aciklama": _aracTuru.aciklamaOlustur(_dat.aciklama),
         "ebelgetip": 0,
         "kayityeri": _dat.kayityeri,
       };
 
   bool _terminalBarkodHandler(KeyEvent event) {
-    if (event is! KeyDownEvent) return false;
-    final now = DateTime.now();
-    if (_sonTus != null && now.difference(_sonTus!) > _barkodTimeout) {
-      _barkodBuffer.clear();
+    if (!mounted || _bosaltmaTamamlandi || ModalRoute.isCurrentOf(context) == false) {
+      _terminalBarcodeKeys.clear();
+      return false;
     }
-    _sonTus = now;
-    final label = event.logicalKey.keyLabel;
-    if (label == 'Enter') {
-      final barkod = _barkodBuffer.toString().trim();
-      _barkodBuffer.clear();
-      if (barkod.isNotEmpty) _barkodIleStokveBulKalemAc(barkod);
-      return true;
+    final scan = _terminalBarcodeKeys.capture(event);
+    final barkod = scan.barcode;
+    if (barkod != null) {
+      BarcodeReadFeedback.play();
+      _barkodIleStokveBulKalemAc(barkod);
     }
-    if (label.length == 1) {
-      _barkodBuffer.write(label);
-      return true;
-    }
-    return false;
+    return scan.handled;
   }
 
   Future<void> _kameraIleBarkodOku() async {
@@ -585,9 +615,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       builder: (ctx) => AlertDialog(
         title: Text("Barkod Gir",
             style: TextStyle(fontFamily: 'Roboto', fontSize: 15)),
-        content: TextField(
-          autofocus: true,
-          textInputAction: TextInputAction.done,
+        content: BarcodeKeyboardField(
           decoration: InputDecoration(hintText: "Barkod veya stok kodu"),
           onChanged: (v) => barkod = v,
           onSubmitted: (v) {
@@ -610,18 +638,15 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   }
 
   Future<void> _barkodIleStokveBulKalemAc(String barkod) async {
-    if (!_depoVarsayilanlariHazir()) return;
+    if (_bosaltmaTamamlandi || !_depoVarsayilanlariHazir()) return;
     if (_dat.gidecegisubeid == null) {
       if (mounted) _uyari("Kalem eklemeden önce gideceği şubeyi seçiniz!");
       return;
     }
-    final eslesme = _stoklar
-        .where((s) =>
-            s
-                .getBarkodListesi()
-                .any((b) => b.toLowerCase() == barkod.toLowerCase()) ||
-            (s.Kod ?? '').toLowerCase() == barkod.toLowerCase())
-        .firstOrNull;
+    final match = await StockBarcodeIndex.lookup(_stoklar, barkod,
+        allowPlainStockCode: true);
+    if (!mounted) return;
+    final eslesme = match.stock;
     if (eslesme == null) {
       if (mounted) _uyari("Barkod eşleşmedi: $barkod");
       return;
@@ -629,7 +654,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
 
     final k = DathareketDto()
@@ -638,23 +663,21 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       ..belgeturu = _dat.belgeturu ?? BelgeTuruCouples.depolarArasiTransfer
       ..projeid =
           _dat.projeid ?? (await VarsayilanProjeHelper.pickFrom(_projeler))
-      ..miktar = 1
+      ..miktar = match.quantity ?? 1.0
+      ..barkodAdedi = 1
       ..cikacagisubeid = subeId
       ..gidecegisubeid = _dat.gidecegisubeid;
 
     await _applyQuickModeDefaults(
       k,
       token: token,
-      manuelOffline: manuelOffline,
-      internetYok: internetYok,
       cikisAdresCache: {},
       girisAdresCache: {},
     );
-    if (!manuelOffline && !internetYok) {
-      await _tryFillOlcuBirim(k, token);
-    }
+    await _tryFillOlcuBirim(k, token);
 
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (mounted) {
         setState(() {
           _kalemler.add(k);
@@ -670,14 +693,17 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       try {
         _yeniDatId = await _svc.saveSingle(token, _datToDto(subeId));
       } catch (e) {
-        if (mounted) _hata("Araç yükleme kaydedilemedi: $e");
+        if (mounted) _hata("$_belgeAdi kaydedilemedi: $e");
         return;
       }
     }
     try {
       final hId =
           await _svc.saveHareket(token, _hareketToInsertJson(k, _yeniDatId!));
-      if (hId != null) k.id = hId;
+      if (hId != null) {
+        k.id = hId;
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
+      }
       if (mounted) {
         setState(() {
           _kalemler.add(k);
@@ -691,6 +717,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   }
 
   Future<void> _addKalem() async {
+    if (_bosalt && !_depoVarsayilanlariHazir()) return;
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
@@ -698,17 +725,18 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     final k = await showDatKalemForm(context,
         stoklar: _stoklar,
         projeler: _projeler,
-        cikisDepolar: _depolar,
-        girisDepolar: _gidecekDepolar,
+        cikisDepolar: _kalemDepolari(_depolar, _cikisDepoId),
+        girisDepolar: _kalemDepolari(_gidecekDepolar, _girisDepoId),
         baslangic: _yeniKalemSablonu(),
         sade: true,
         hataSesi: true);
     if (k == null || !mounted) return;
 
     // ── Offline mod (manuel VEYA internet yok) ───────────────────────────
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (_dat.gidecegisubeid == null) {
         _uyari("Kalem eklemeden önce gideceği şubeyi seçiniz!");
         return;
@@ -733,7 +761,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       try {
         _yeniDatId = await _svc.saveSingle(token, _datToDto(subeId));
       } catch (e) {
-        if (mounted) _hata("Araç yükleme kaydedilemedi: $e");
+        if (mounted) _hata("$_belgeAdi kaydedilemedi: $e");
         return;
       }
     }
@@ -756,7 +784,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   }
 
   Future<void> _addHizliBarkodKalemler() async {
-    if (!_depoVarsayilanlariHazir()) return;
+    if (_bosaltmaTamamlandi || !_depoVarsayilanlariHazir()) return;
     if (_dat.gidecegisubeid == null) {
       _uyari("Kalem eklemeden önce gideceği şubeyi seçiniz!");
       return;
@@ -775,7 +803,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
     final subeId = prefs.getInt("sube_id") ?? 0;
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
+    final manuelOffline = _keepLocal || _offline.offlineMode.value;
     final internetYok = !OfflineService.instance.isOnline.value;
     final yeniKalemler = <DathareketDto>[];
     final cikisAdresCache = <int, String?>{};
@@ -794,20 +822,17 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       k.projeid =
           _dat.projeid ?? (await VarsayilanProjeHelper.pickFrom(_projeler));
       k.miktar = line.quantity;
+      k.barkodAdedi = line.scanCount;
       k.cikacagisubeid = subeId;
       k.gidecegisubeid = _dat.gidecegisubeid;
       await _applyQuickModeDefaults(
         k,
         token: token,
-        manuelOffline: manuelOffline,
-        internetYok: internetYok,
         cikisAdresCache: cikisAdresCache,
         girisAdresCache: girisAdresCache,
       );
 
-      if (!manuelOffline && !internetYok) {
-        await _tryFillOlcuBirim(k, token);
-      }
+      await _tryFillOlcuBirim(k, token);
       yeniKalemler.add(k);
     }
 
@@ -828,6 +853,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     }
 
     if (manuelOffline || internetYok) {
+      if (mounted) _useLocalNumber();
       if (mounted) {
         setState(() {
           _kalemler.addAll(yeniKalemler);
@@ -845,7 +871,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       try {
         _yeniDatId = await _svc.saveSingle(token, _datToDto(subeId));
       } catch (e) {
-        if (mounted) _hata("Araç yükleme kaydedilemedi: $e");
+        if (mounted) _hata("$_belgeAdi kaydedilemedi: $e");
         return;
       }
     }
@@ -857,6 +883,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             await _svc.saveHareket(token, _hareketToInsertJson(k, _yeniDatId!));
         if (hId != null) {
           k.id = hId;
+          await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
         }
         await _waitBeforeNextKalemSave(i, yeniKalemler.length);
       }
@@ -877,15 +904,13 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   Future<void> _applyQuickModeDefaults(
     DathareketDto k, {
     required String token,
-    required bool manuelOffline,
-    required bool internetYok,
     required Map<int, String?> cikisAdresCache,
     required Map<int, String?> girisAdresCache,
   }) async {
-    k.cikacagidepoid = _merkezDepoId;
-    k.gidecegidepoid = _plasiyerDepoId;
+    k.cikacagidepoid = _cikisDepoId;
+    k.gidecegidepoid = _girisDepoId;
 
-    if (manuelOffline || internetYok || token.isEmpty) {
+    if (token.isEmpty) {
       return;
     }
 
@@ -915,7 +940,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       return cache[depoId];
     }
     try {
-      final adresler = await DepoService().getDepoadresByDepoId(token, depoId);
+      final adresler = await _svc.getAddresses(token, depoId,
+          offline: _offline.useOfflineData);
       final firstId = adresler
           .where((a) => a.id != null && a.id!.isNotEmpty)
           .map((a) => a.id!)
@@ -950,13 +976,13 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   }
 
   Future<void> _tryFillOlcuBirim(DathareketDto k, String token) async {
-    if (k.stokid == null ||
-        token.isEmpty ||
-        !OfflineService.instance.isOnline.value) {
+    if (k.stokid == null || token.isEmpty) {
       return;
     }
     try {
-      final stok = await StokService().getStokById(token, k.stokid!);
+      final stok = await _svc.getStock(token, k.stokid!,
+          offline: _offline.useOfflineData);
+      if (stok == null) return;
       k.stok = stok;
       k.stokozelliksabitid = warehouseFeatureId(stok, k.stokozelliksabitid);
       final temel = stok.Temelolcubr;
@@ -982,11 +1008,12 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         kalem: _kalemler[i],
         stoklar: _stoklar,
         projeler: _projeler,
-        cikisDepolar: _depolar,
-        girisDepolar: _gidecekDepolar,
+        cikisDepolar: _kalemDepolari(_depolar, _kalemler[i].cikacagidepoid),
+        girisDepolar: _kalemDepolari(_gidecekDepolar, _kalemler[i].gidecegidepoid),
         sade: true,
         hataSesi: true);
     if (res == null || !mounted) return;
+    final onceki = _kalemler[i];
     setState(() => _kalemler[i] = res);
     if (res.id != null && _yeniDatId != null) {
       try {
@@ -996,6 +1023,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         res.cikacagisubeid = subeId;
         res.gidecegisubeid = _dat.gidecegisubeid;
         await _svc.updateHareket(token, _hareketToUpdateJson(res, _yeniDatId!));
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(
+            _yeniDatId, onceki: onceki, yeni: res);
         if (mounted) UiFeedback.showUpdated(context, "Kalem güncellendi");
       } catch (e) {
         if (mounted) _hata(e.toString());
@@ -1015,6 +1044,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString("token_final") ?? "";
         await _svc.deleteHareket(token, k.id!);
+        await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, onceki: k);
       } catch (e) {
         if (mounted) _hata(e.toString());
         return;
@@ -1027,22 +1057,21 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
   }
 
   Future<void> _showKaydetDialog() async {
+    if (_keepLocal || _offline.useOfflineData) {
+      if (_yeniDatId != null || widget.datId != null) {
+        _uyari("Sunucudaki belgeyi kaydetmek için bağlantı gerekli.");
+        return;
+      }
+      _useLocalNumber();
+      await _kaydetOffline();
+      return;
+    }
     if (_dat.gidecegisubeid == null) {
       _uyari("Lütfen gideceği şubeyi seçiniz!");
       return;
     }
     if (_kalemler.isEmpty) {
       _uyari("En az bir kalem eklemelisiniz!");
-      return;
-    }
-
-    // ── Offline mod kontrolü ─────────────────────────────────────────────
-    // Kuyruk kaydı düzenleniyor → daima offline kaydet
-    // Manuel offline mod VEYA internet yoksa kuyruğa al
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
-    final internetYok = !OfflineService.instance.isOnline.value;
-    if (widget.queueItem != null || manuelOffline || internetYok) {
-      await _kaydetOffline(internetYok: internetYok);
       return;
     }
 
@@ -1060,7 +1089,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
               child: Icon(Icons.save_outlined, size: 36, color: _primary),
             ),
             SizedBox(height: 16),
-            Text("Araç Yüklemeyi Kaydet",
+            Text(_bosalt ? "Araç Boşaltmayı Kaydet" : "Araç Yüklemeyi Kaydet",
                 style: TextStyle(
                     fontFamily: 'Roboto',
                     fontSize: 18,
@@ -1105,13 +1134,13 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
                 child: PermissionAction(
                     modules: [801],
                     access: Access.write,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _scheme.onSurfaceVariant,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _scheme.tertiary,
+                        foregroundColor: _scheme.onTertiary,
                         padding: EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        side: BorderSide(color: _scheme.outlineVariant),
                       ),
                       icon: Icon(Icons.save_outlined),
                       label: Text("Taslak Kaydet",
@@ -1137,53 +1166,93 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     );
   }
 
-  Future<void> _kaydetOffline({bool internetYok = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    final subeId = prefs.getInt("sube_id") ?? 0;
+  Future<void> _kaydetOffline() async {
+    if (_savingLocally) return;
+    _savingLocally = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final subeId = prefs.getInt("sube_id") ?? 0;
+      final draft = _dat.gidecegisubeid == null ||
+          _dat.projeid == null ||
+          _dat.plasiyerid == null ||
+          _kalemler.isEmpty ||
+          _kalemler.any((line) =>
+              line.stokid == null ||
+              line.cikacagidepoid == null ||
+              line.gidecegidepoid == null ||
+              (_dinamikMi(_depolar, line.cikacagidepoid) &&
+                  line.cikacagidepoadresid == null) ||
+              (_dinamikMi(_gidecekDepolar, line.gidecegidepoid) &&
+                  line.gidecegidepoadresid == null));
+      final payload = {
+        'dat': _datToDto(subeId),
+        'kalemler': _kalemler
+            .map((k) => {
+                  ..._hareketToInsertJson(k, ''),
+                  if (_bosalt && k.stok != null)
+                    'Stok': {'Id': k.stok!.Id, 'Ad': k.stok!.Ad, 'Kod': k.stok!.Kod},
+                  if (_bosalt && k.olcubr != null) 'Olcubr': k.olcubr!.toJson(),
+                })
+            .toList(),
+        'aracYukleme': true,
+        if (_bosalt) 'aracBosaltma': true,
+      };
+      final queueItem = widget.queueItem;
+      if (queueItem == null) {
+        await _offline.enqueue('dat_full', payload, draft: draft);
+      } else {
+        if (!_ownsQueueEditor)
+          throw StateError('Yerel kayıt artık düzenlenemiyor.');
+        await _offline.updateQueueItem(queueItem.localId, payload,
+            draft: draft);
+      }
 
-    final yeniPayload = {
-      'dat': _datToDto(subeId),
-      'kalemler': _kalemler.map((k) => _hareketToInsertJson(k, '')).toList(),
-    };
-
-    if (widget.queueItem != null) {
-      // Mevcut kuyruk kaydını güncelle
-      await OfflineService.instance
-          .updateQueueItem(widget.queueItem!.localId, yeniPayload);
-    } else {
-      // Yeni kuyruk kaydı oluştur
-      await OfflineService.instance.enqueue('dat_full', yeniPayload);
+      if (!mounted) return;
+      UiFeedback.showSuccess(
+          context,
+          draft
+              ? "Taslak cihaza kaydedildi. Gönderim için eksik alanları ve kalemleri tamamlayın."
+              : "Belge cihaza kaydedildi. Bağlantı gelince gönderilecek.");
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      _savingLocally = false;
     }
-
-    if (!mounted) return;
-    final mesaj = widget.queueItem != null
-        ? "Offline kayıt güncellendi"
-        : internetYok
-            ? "İnternet yok — Araç yükleme kuyruğa alındı, bağlantı gelince gönderilecek"
-            : "Araç yükleme kuyruğa eklendi — online olunca gönderilecek";
-    UiFeedback.showSuccess(context, mesaj);
-    Navigator.pop(context, true);
   }
 
   Future<void> _kaydetTamamla() async {
     // pop: false — liste sayfasına ancak belge durumu da "tamamlandı" olarak
     // güncellendikten SONRA döneceğiz, aksi halde liste taslak durumuyla
     // yenilenip kullanıcı "tamamlandı" belgeyi taslak olarak görüyordu.
-    await _kaydet(pop: false);
+    final progress = ErpSaveProgress(context,
+        success: 'Tamamlandı', button: _kaydetButonu);
+    if (!await _kaydet(pop: false, acik: progress)) {
+      progress.close();
+      return;
+    }
     if (!mounted) return;
     final datId = _yeniDatId;
-    if (datId == null)
-      return; // kayıt başarısız — hata zaten gösterildi, sayfada kal
+    if (datId == null) {
+      // kayıt başarısız — hata zaten gösterildi, sayfada kal
+      progress.close();
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       await _svc.belgeDurumGuncelle(token, datId, 1);
+      _dat.belgedurum = 1;
+      if (!mounted) return;
+      await progress.finish(finalSave: true);
       if (!mounted) return;
       await _teslimFisiSor();
       if (!mounted) return;
       Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
+      progress.close();
       _hata("Tamamlama hatası: $e");
     }
   }
@@ -1195,22 +1264,50 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
 
   /// Teslim fişini ekranda gösterir (yazıcı bağlı/yakın olmasa da); "Yazdır" ile yazıcıya gönderilir.
   Future<void> _yazdirTeslimFisi() async {
-    final depoAd = _kalemler.isNotEmpty
+    final kalemler = List<DathareketDto>.of(_kalemler);
+    final depoAd = kalemler.isNotEmpty
         ? (_gidecekDepolar
-                .where((d) => d.id == _kalemler.first.gidecegidepoid)
+                .where((d) => d.id == kalemler.first.gidecegidepoid)
                 .firstOrNull
                 ?.ad ??
-            _kalemler.first.gidecegidepo?.ad)
+            kalemler.first.gidecegidepo?.ad)
         : null;
     final plasiyerAd =
         _plasiyerler.where((p) => p.Id == _dat.plasiyerid).firstOrNull?.Adsoyad;
-    final satirlar = _kalemler
-        .map((k) => AracYuklemeSatir(
-              ad: k.stok?.Ad ?? '-',
-              miktar: k.miktar ?? 0,
-              olcubr: k.olcubr?.Ad ?? '',
-            ))
-        .toList();
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString("token_final") ?? "";
+    final adetler = await AracYuklemeBarkodAdedi.oku(_yeniDatId);
+    final satirlar = await AracYuklemeFisHelper.satirlariHazirla(
+      kalemler,
+      token: token,
+      offline: _offline.useOfflineData,
+      barkodAdetleri: adetler,
+    );
+    List<AracYuklemeSatir>? kalan;
+    String? kalanUyarisi;
+    final cikisId = kalemler.firstOrNull?.cikacagidepoid;
+    final cikisAd = _depolar.where((d) => d.id == cikisId).firstOrNull?.ad ??
+        kalemler.firstOrNull?.cikacagidepo?.ad;
+    if (_bosalt && cikisId != null && !_offline.useOfflineData &&
+        kalemler.every((k) => k.cikacagidepoid == cikisId)) {
+      try {
+        final bakiye = await RaporService()
+            .getDepoBakiye(cikisId)
+            .timeout(const Duration(seconds: 5));
+        final sonuc = AracYuklemeFisHelper.kalanUrunler(
+          bakiye, kalemler, satirlar, tamamlandi: _bosaltmaTamamlandi,
+        );
+        kalan = sonuc.satirlar;
+        if (sonuc.eksik) {
+          kalanUyarisi = 'Bazı ürünlerin kalan miktarı hesaplanamadı.';
+        }
+      } on YetkiHatasi {
+        kalanUyarisi = 'Araç deposu bakiyesini görme yetkisi yok.';
+      } catch (_) {
+        // Depo bakiyesi alınamasa da boşaltma kalemleri basılabilir.
+      }
+    }
+    if (!mounted) return;
 
     await AracYuklemeFisHelper.onizleVeYazdir(
       context,
@@ -1219,29 +1316,18 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       depoAd: depoAd ?? '-',
       plasiyerAd: plasiyerAd ?? '-',
       satirlar: satirlar,
+      bosaltma: _bosalt,
+      cikisDepoAd: cikisAd,
+      kalanUrunler: kalan,
+      kalanUyarisi: kalanUyarisi,
+      tamamlandi: _bosaltmaTamamlandi,
     );
   }
 
-  Future<void> _kaydet({bool pop = true}) async {
-    showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => Center(
-                child: Card(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(20))),
-              child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 40, vertical: 32),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text("Kaydediliyor...",
-                        style: TextStyle(
-                            fontFamily: 'Roboto',
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500)),
-                  ])),
-            )));
+  /// [acik] verilirse kilit çağıranda kalır; başarıda kapatılmaz.
+  Future<bool> _kaydet({bool pop = true, ErpSaveProgress? acik}) async {
+    final progress =
+        acik ?? ErpSaveProgress(context, button: _kaydetButonu);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
@@ -1265,20 +1351,26 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         if (k.id == null) {
           final hId =
               await _svc.saveHareket(token, _hareketToInsertJson(k, datId));
-          if (hId != null) k.id = hId;
+          if (hId != null) {
+            k.id = hId;
+            await AracYuklemeBarkodAdedi.kalemDegisikliginiKaydet(_yeniDatId, yeni: k);
+          }
           await _waitBeforeNextKalemSave(i, _kalemler.length);
         }
       }
 
       _ilkImza = _imza();
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
-      UiFeedback.showSaved(context, "Araç yükleme kaydedildi");
+      if (!mounted) return false;
+      if (acik == null) await progress.finish(finalSave: pop);
+      if (!mounted) return false;
+      UiFeedback.showSaved(context, "$_belgeAdi kaydedildi");
       if (pop) Navigator.pop(context, true);
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
+      if (!mounted) return false;
+      progress.close();
       _hata(e.toString());
+      return false;
     }
   }
 
@@ -1299,9 +1391,11 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             elevation: 0,
             toolbarHeight: 44,
             title: Text(
-                widget.datId == null
-                    ? "Yeni Araç Yükleme"
-                    : "Araç Yükleme Düzenle",
+                _bosaltmaTamamlandi
+                    ? _belgeAdi
+                    : widget.datId == null && !(_bosalt && widget.queueItem != null)
+                        ? "Yeni $_belgeAdi"
+                        : "$_belgeAdi Düzenle",
                 style: TextStyle(
                     fontFamily: 'Roboto',
                     fontWeight: FontWeight.bold,
@@ -1309,7 +1403,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             actions: [
               IconButton(
                 icon: Icon(Icons.print_rounded, size: 20),
-                tooltip: "Teslim Fişi Yazdır",
+                tooltip: _bosalt ? "Boşaltma Fişi Yazdır" : "Teslim Fişi Yazdır",
                 onPressed: () {
                   if (_kalemler.isEmpty) {
                     _uyari("Yazdırılacak kalem yok.");
@@ -1444,32 +1538,35 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
                     })),
             SizedBox(width: 8),
             Expanded(
-                flex: 3,
+                flex: 4,
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _inputLabel("Belge No"),
+                      _inputLabel(_keepLocal ? "Geçici No" : "Belge No"),
                       SizedBox(
-                          height: 45,
-                          child: TextFormField(
+                          height: 48,
+                          child: BelgeNoAlani(
+                              controller: _belgeNoCtrl,
+                              child: TextFormField(
                             controller: _belgeNoCtrl,
+                            readOnly: _keepLocal,
                             inputFormatters: [
                               LengthLimitingTextInputFormatter(9)
                             ],
-                            onChanged: (v) => _dat.belgeno = v,
+                            onChanged: (v) => _dat.belgeno = belgeNoTamamla(v),
                             style:
                                 TextStyle(fontFamily: 'Roboto', fontSize: 13),
                             decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding: EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 12),
+                                    horizontal: 7, vertical: 14),
                                 border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
+                                    borderRadius: BorderRadius.circular(13)),
                                 enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(13),
                                     borderSide: BorderSide(
                                         color: _scheme.outlineVariant))),
-                          )),
+                          ))),
                     ])),
           ]),
           SizedBox(height: 12),
@@ -1496,6 +1593,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             SizedBox(height: 12),
             _buildSelector<PlasiyerDto>(
                 label: "Plasiyer *",
+                enabled: !_bosalt || _kalemler.isEmpty,
                 value: _dat.plasiyerid,
                 items: _plasiyerler,
                 getId: (e) => e.Id,
@@ -1512,6 +1610,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             controller: _aciklamaCtrl,
             maxLines: 2,
             minLines: 1,
+            inputFormatters: [
+              LengthLimitingTextInputFormatter(99 - _aracTuru.onEk.length),
+            ],
             onChanged: (v) => _dat.aciklama = v.isEmpty ? null : v,
             style: TextStyle(fontFamily: 'Roboto', fontSize: 13),
             decoration: InputDecoration(
@@ -1542,20 +1643,15 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
             .map((d) => "${d.kod ?? ''} ${d.ad ?? ''}".trim())
             .firstOrNull ??
         '-';
-    if (_dat.plasiyerid == null) {
-      return Text("Plasiyer seçilince çıkış ve sevk depoları otomatik gelir.",
-          style: TextStyle(
-              fontFamily: 'Roboto',
-              fontSize: 11.5,
-              color: _scheme.onSurfaceVariant));
-    }
-    if (_plasiyerDepoId == null) {
+    if (_plasiyerDepoId == null || _merkezDepoId == null) {
       return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(Icons.warning_amber_rounded, size: 15, color: Color(0xFFEF6C00)),
         SizedBox(width: 6),
         Expanded(
             child: Text(
-                "Plasiyer deposu otomatik bulunamadı. Kalem eklerken Sevk deposunu seçin.",
+                _plasiyerDepoId == null
+                    ? "Ayarlar’dan Plasiyer Depo seçin."
+                    : "Ayarlar’dan Merkez Depo seçin.",
                 style: TextStyle(
                     fontFamily: 'Roboto',
                     fontSize: 11.5,
@@ -1563,7 +1659,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       ]);
     }
     return Text(
-        "Çıkış deposu: ${ad(_depolar, _merkezDepoId)}   -   Sevk deposu: ${ad(_gidecekDepolar, _plasiyerDepoId)}",
+        _bosalt
+            ? "Çıkış (Plasiyer): ${ad(_depolar, _cikisDepoId)}   -   Giriş (Merkez): ${ad(_gidecekDepolar, _girisDepoId)}"
+            : "Merkez Depo: ${ad(_depolar, _merkezDepoId)}   -   Plasiyer Depo: ${ad(_gidecekDepolar, _plasiyerDepoId)}",
         style: TextStyle(
             fontFamily: 'Roboto',
             fontSize: 11.5,
@@ -1631,8 +1729,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
                                   fontWeight: FontWeight.bold,
                                   fontSize: 14)),
                           SizedBox(height: 2),
-                          Text(
-                              "${NumberFormatHelper.format(k.miktar ?? 0, decimal: 4)} ${k.olcubr?.Ad ?? ''}",
+                          ErpTotal(k.miktar ?? 0, (v) =>
+                              "${NumberFormatHelper.format(v, decimal: 4)} ${k.olcubr?.Ad ?? ''}",
+                              key: ObjectKey(k),
                               style: TextStyle(
                                   fontFamily: 'Roboto',
                                   fontSize: 12,
@@ -1672,157 +1771,64 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
                           child: IconButton(
                               icon: Icon(Icons.edit_outlined,
                                   size: 20, color: _scheme.primary),
-                              onPressed: () => _editKalem(i))),
+                              onPressed: _bosaltmaTamamlandi ? null : () => _editKalem(i))),
                       PermissionAction(
                           modules: [801],
                           access: Access.write,
                           child: IconButton(
                               icon: Icon(Icons.delete_outline,
                                   size: 20, color: _scheme.error),
-                              onPressed: () => _deleteKalem(i))),
+                              onPressed: _bosaltmaTamamlandi ? null : () => _deleteKalem(i))),
                     ]),
                   ])),
             );
           });
 
   Widget _buildBottomBar() {
-    final isKalemlerTab = _tabCtrl.index == 1;
+    if (_bosaltmaTamamlandi) return const SizedBox.shrink();
+    final kaydetGoster = _tabCtrl.index == 1 || _keepLocal || _offline.useOfflineData;
 
-    // Kalemler sekmesi → 4 FAB + Kaydet
-    if (isKalemlerTab) {
-      return Container(
-        padding: EdgeInsets.fromLTRB(16, 10, 16, 16),
-        decoration: BoxDecoration(color: _scheme.surface, boxShadow: [
-          BoxShadow(
-              color: _scheme.onSurface.withOpacity(0.07),
-              blurRadius: 12,
-              offset: Offset(0, -3))
-        ]),
-        child: SafeArea(
-            child: Row(children: [
-          _roundActionButton(
-              icon: Icons.add_shopping_cart, color: _accent, onTap: _addKalem),
-          SizedBox(width: 8),
-          _roundActionButton(
-              icon: Icons.barcode_reader,
-              color: Colors.deepOrange.shade600,
-              onTap: _addDirekBarkodKalem),
-          SizedBox(width: 8),
-          _roundActionButton(
-              icon: Icons.qr_code_scanner,
-              color: Colors.indigo.shade600,
-              onTap: _kameraIleBarkodOku),
-          SizedBox(width: 8),
-          _roundActionButton(
-              icon: Icons.keyboard_alt_outlined,
-              color: _positive,
-              onTap: _addHizliBarkodKalemler),
-          SizedBox(width: 12),
-          Expanded(
-              child: PermissionAction(
+    return Material(
+      color: _scheme.surface,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ErpEntryActions(
+              iconOnly: true,
+              onAdd: _addKalem,
+              onQuickBarcode: _addHizliBarkodKalemler,
+              onCamera: _kameraIleBarkodOku,
+              onEnterBarcode: _addDirekBarkodKalem,
+            ),
+            if (kaydetGoster) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: PermissionAction(
                   modules: [801],
                   access: Access.write,
-                  child: ElevatedButton.icon(
+                  child: ErpSaveButton(key: _kaydetButonu,
+                          child: FilledButton.icon(
                     onPressed: _showKaydetDialog,
-                    style: ElevatedButton.styleFrom(
-                        backgroundColor: Color(0xFF2E7D32),
-                        foregroundColor: _scheme.onPrimary,
-                        padding: EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        elevation: 2),
-                    icon: Icon(Icons.save_outlined, size: 18),
-                    label: Text("Kaydet",
-                        style: TextStyle(
-                            fontFamily: 'Roboto',
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15)),
-                  ))),
-        ])),
-      );
-    }
-
-    // Üst Bilgiler sekmesi → 4 FAB ortalanmış
-    return Container(
-      color: Colors.transparent,
-      padding: EdgeInsets.only(bottom: 16, top: 8),
-      child: SafeArea(
-          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        _roundActionButton(
-            icon: Icons.add_shopping_cart, color: _accent, onTap: _addKalem),
-        SizedBox(width: 16),
-        _roundActionButton(
-            icon: Icons.barcode_reader,
-            color: Colors.deepOrange.shade600,
-            onTap: _addDirekBarkodKalem),
-        SizedBox(width: 16),
-        _roundActionButton(
-            icon: Icons.qr_code_scanner,
-            color: Colors.indigo.shade600,
-            onTap: _kameraIleBarkodOku),
-        SizedBox(width: 16),
-        _roundActionButton(
-            icon: Icons.keyboard_alt_outlined,
-            color: _positive,
-            onTap: _addHizliBarkodKalemler),
-      ])),
-    );
-  }
-
-  Widget _roundActionButton({
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-    double padding = 14,
-    double iconSize = 24,
-  }) {
-    return Material(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: _scheme.outlineVariant)),
-      color: _scheme.surface,
-      child: InkWell(
-        customBorder: CircleBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: EdgeInsets.all(padding),
-          child: Icon(icon, color: _scheme.primary, size: iconSize),
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: const Text('Kaydet'),
+                  )),
+                ),
+              ),
+            ],
+          ]),
         ),
       ),
     );
   }
 
   Widget _buildSectionCard({required List<Widget> children}) =>
-      ErpDesignStyle.modern(context)
-          ? ErpFormSection(children: children)
-          : Container(
-              padding: EdgeInsets.all(12),
-              margin: EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                  color: _scheme.surface,
-                  borderRadius: BorderRadius.circular(
-                      ErpDesignStyle.modern(context) ? 18 : 12),
-                  boxShadow: [
-                    BoxShadow(
-                        color: _scheme.onSurface.withOpacity(0.05),
-                        blurRadius: 10,
-                        offset: Offset(0, 4))
-                  ]),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: children),
-            );
+      ErpFormSection(children: children);
 
-  Widget _inputLabel(String label) => Padding(
-        padding: EdgeInsets.only(left: 2, bottom: 4),
-        child: Text(label,
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: _scheme.onSurfaceVariant)),
-      );
+  Widget _inputLabel(String label) => ErpFieldLabel(label);
 
   Widget _buildDropdown<T>(
       {required String label,
@@ -1830,26 +1836,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       required List<DropdownMenuItem<T>> items,
       required ValueChanged<T?> onChanged}) {
     final safeValue = items.any((e) => e.value == value) ? value : null;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      Container(
-          height: 45,
-          padding: EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _scheme.outlineVariant)),
-          child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                  value: safeValue,
-                  items: items,
-                  onChanged: onChanged,
-                  isExpanded: true,
-                  isDense: true,
-                  style: TextStyle(
-                      fontFamily: 'Roboto',
-                      fontSize: 13,
-                      color: _scheme.onSurface)))),
-    ]);
+    return ErpChoiceField<T>(
+      label: label, value: safeValue, items: items, onChanged: onChanged,
+    );
   }
 
   /// Rehber tarzı, tam ekran, kod/ad ile aranabilir seçici (Şube, Referans vb.)
@@ -1859,7 +1848,8 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
       required List<T> items,
       required int? Function(T) getId,
       required String Function(T) itemText,
-      required ValueChanged<T?> onChanged}) {
+      required ValueChanged<T?> onChanged,
+      bool enabled = true}) {
     T? selected;
     for (final e in items) {
       if (getId(e) == value) {
@@ -1875,7 +1865,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: () async {
+          onTap: !enabled || _bosaltmaTamamlandi ? null : () async {
             final secilen = await showErpSelector<T>(
               context: context,
               title: label,
@@ -1919,7 +1909,7 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _inputLabel(label),
       SizedBox(
-          height: 45,
+          height: 48,
           child: TextFormField(
               controller: ctrl,
               readOnly: true,
@@ -1929,9 +1919,9 @@ class _AracYukleEklePageState extends State<AracYukleEklePage>
                   contentPadding:
                       EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                   border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
+                      borderRadius: BorderRadius.circular(13)),
                   enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(13),
                       borderSide: BorderSide(color: _scheme.outlineVariant)),
                   suffixIcon:
                       Icon(icon, size: 18, color: _scheme.onSurfaceVariant)),

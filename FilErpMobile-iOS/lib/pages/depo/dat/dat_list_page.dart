@@ -10,7 +10,6 @@ import 'package:intl/intl.dart';
 import '../../../models/entities/depo/dat_dto.dart';
 import '../../../models/entities/firma/sube_dto.dart';
 import '../../../services/depo/dat/dat_service.dart';
-import '../../../services/yonetim/sube_service.dart';
 import '../../../services/offline/offline_service.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/response.dart';
@@ -25,7 +24,13 @@ class DatListPage extends StatefulWidget {
   /// true: "Araç Yüklemeleri" — DAT ile aynı veri, kayıtlar Araç Yükleme ekranında açılır/eklenir.
   final bool aracYukleme;
 
-  const DatListPage({super.key, this.aracYukleme = false});
+  final bool aracBosaltma;
+
+  const DatListPage({
+    super.key,
+    this.aracYukleme = false,
+    this.aracBosaltma = false,
+  });
 
   @override
   State<DatListPage> createState() => _DatListPageState();
@@ -43,6 +48,9 @@ class _DatListPageState extends State<DatListPage> {
   final _service = DatService();
   bool _loading = false;
   bool _yetkiHatasi = false;
+  bool _serverUnavailable = false;
+  int _loadRevision = 0;
+  final _offline = OfflineService.instance;
   List<DatDto> _list = [];
   List<OfflineQueueItem> _offlineItems = [];
   Map<int, String> _subeMap = {}; // id → ad
@@ -51,73 +59,124 @@ class _DatListPageState extends State<DatListPage> {
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
 
-  bool get _arac => widget.aracYukleme;
-  String get _ad => _arac ? 'Araç Yükleme' : 'DAT';
+  bool get _bosalt => widget.aracBosaltma;
+  bool get _arac => widget.aracYukleme || _bosalt;
+  AracTransferTuru? get _aracTuru => _bosalt
+      ? AracTransferTuru.bosaltma
+      : widget.aracYukleme ? AracTransferTuru.yukleme : null;
+  String get _ad => _bosalt ? 'Araç Boşaltma' : _arac ? 'Araç Yükleme' : 'DAT';
 
-  Widget _yeniSayfa() =>
-      _arac ? const AracYukleEklePage() : const DatEklePage();
+  Widget _yeniSayfa() => _arac
+      ? AracYukleEklePage(aracBosaltma: _bosalt)
+      : const DatEklePage();
 
-  Widget _duzenleSayfa({String? datId, OfflineQueueItem? queueItem}) => _arac
-      ? AracYukleEklePage(datId: datId, queueItem: queueItem)
-      : DatEklePage(datId: datId, queueItem: queueItem);
+  Widget _duzenleSayfa({DatDto? belge, OfflineQueueItem? queueItem}) {
+    final tur = _aracTuru ??
+        AracTransferTuru.aciklamadan(belge?.aciklama);
+    return tur != null
+        ? AracYukleEklePage(datId: belge?.id, queueItem: queueItem,
+            aracBosaltma: tur == AracTransferTuru.bosaltma)
+        : DatEklePage(datId: belge?.id, queueItem: queueItem);
+  }
+
+  Future<void> _belgeyiAc(Widget sayfa) async {
+    await Navigator.push(
+        context, PermissionMaterialPageRoute(builder: (_) => sayfa));
+    if (!mounted) return;
+    _refreshOffline();
+    await _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _offline.datQueueChanges.addListener(_refreshOffline);
+    _offline.isOnline.addListener(_connectionChanged);
+    _offline.offlineMode.addListener(_connectionChanged);
+    _offline.isSyncing.addListener(_syncChanged);
+    _refreshOffline();
     _load();
-    OfflineService.instance.pendingCount.addListener(_refreshOffline);
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
-    OfflineService.instance.pendingCount.removeListener(_refreshOffline);
+    _offline.datQueueChanges.removeListener(_refreshOffline);
+    _offline.isOnline.removeListener(_connectionChanged);
+    _offline.offlineMode.removeListener(_connectionChanged);
+    _offline.isSyncing.removeListener(_syncChanged);
     super.dispose();
   }
 
   void _refreshOffline() {
-    if (mounted)
-      setState(() {
-        _offlineItems = OfflineService.instance
-            .getAll()
-            .where((i) => i.type == 'dat_full' && i.status == 'pending')
-            .toList();
-      });
+    if (!mounted) return;
+    setState(() {
+      _offlineItems = _offline.getLocalDatDocuments().where((item) {
+        final tur = item.payload['aracBosaltma'] == true
+            ? AracTransferTuru.bosaltma
+            : item.payload['aracYukleme'] == true ? AracTransferTuru.yukleme : null;
+        return tur == _aracTuru;
+      }).toList();
+    });
+  }
+
+  void _connectionChanged() {
+    if (mounted) _load();
+  }
+
+  void _syncChanged() {
+    if (mounted && !_offline.isSyncing.value && !_offline.useOfflineData) {
+      _load();
+    }
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    final revision = ++_loadRevision;
+    final offline = _offline.useOfflineData;
+    setState(() {
+      _loading = !offline;
+      _yetkiHatasi = false;
+      _serverUnavailable = offline;
+      if (offline) _list = [];
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final results = await Future.wait([
-        _service.getList(token),
-        SubeService().getAll(token),
-      ]);
-      _list = results[0] as List<DatDto>;
-      final subeler = results[1] as List<SubeDto>;
+      final branches = _service
+          .getBranches(token, offline: offline)
+          .catchError((_) => <SubeDto>[]);
+      final list = offline ? <DatDto>[] : await _service.getList(token);
+      final subeler = await branches;
+      if (!mounted || revision != _loadRevision) return;
       _subeMap = {
+        if (prefs.getInt('sube_id') case final int id)
+          id: prefs.getString('sube_adi') ?? 'Aktif Şube',
         for (final s in subeler)
           if (s.id != null) s.id!: s.ad ?? ''
       };
-      _offlineItems = OfflineService.instance
-          .getAll()
-          .where((i) => i.type == 'dat_full' && i.status == 'pending')
-          .toList();
+      _list = list;
     } catch (e) {
+      if (!mounted || revision != _loadRevision) return;
       if (e is YetkiHatasi) {
-        if (mounted) setState(() => _yetkiHatasi = true);
+        _yetkiHatasi = true;
+      } else if (_offline.useOfflineData || isDocumentConnectionError(e)) {
+        _serverUnavailable = true;
+        _list = [];
       } else {
-        if (mounted) UiFeedback.showException(context, e);
+        UiFeedback.showException(context, e);
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _loadRevision)
+        setState(() => _loading = false);
     }
   }
 
   List<DatDto> get _filtered {
     final q = _searchCtrl.text.toLowerCase().trim();
     return _list.where((d) {
+      if (_arac && AracTransferTuru.aciklamadan(d.aciklama) != _aracTuru) {
+        return false;
+      }
       final matchSearch = q.isEmpty ||
           (d.belgeserino ?? '').toLowerCase().contains(q) ||
           (d.sube?.ad ?? '').toLowerCase().contains(q) ||
@@ -149,14 +208,10 @@ class _DatListPageState extends State<DatListPage> {
             backgroundColor: _accent,
             foregroundColor: _scheme.onPrimary,
             icon: const Icon(Icons.add_rounded),
-            label: Text(_arac ? "Araç Yükle" : "Yeni Transfer",
+            label: Text(_bosalt ? "Araç Boşalt" : _arac ? "Araç Yükle" : "Yeni Transfer",
                 style: const TextStyle(
                     fontFamily: 'Roboto', fontWeight: FontWeight.bold)),
-            onPressed: () async {
-              final result = await Navigator.push(context,
-                  PermissionMaterialPageRoute(builder: (_) => _yeniSayfa()));
-              if (result == true && mounted) _load();
-            },
+            onPressed: () => _belgeyiAc(_yeniSayfa()),
           )),
       body: _yetkiHatasi
           ? const YetkiHatasiWidget()
@@ -164,19 +219,27 @@ class _DatListPageState extends State<DatListPage> {
               children: [
                 _buildFilterBar(),
                 Expanded(
-                  child: _loading
+                  child: _loading && _offlineItems.isEmpty
                       ? const Center(child: CircularProgressIndicator())
-                      : (_filtered.isEmpty && _offlineItems.isEmpty)
+                      : !_serverUnavailable &&
+                              _filtered.isEmpty &&
+                              _offlineItems.isEmpty
                           ? _buildEmpty()
                           : RefreshIndicator(
                               onRefresh: _load,
                               child: ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
                                 padding:
                                     const EdgeInsets.fromLTRB(16, 8, 16, 80),
                                 children: [
-                                  // Offline bekleyen kayıtlar üstte
+                                  if (_serverUnavailable)
+                                    const ListTile(
+                                      leading: Icon(Icons.cloud_off_outlined),
+                                      title: Text('Çevrim dışısınız.'),
+                                      subtitle: Text(
+                                          'Sunucudaki belgeler şu anda alınamıyor.'),
+                                    ),
                                   ..._offlineItems.map(_buildOfflineCard),
-                                  // API kayıtları
                                   ..._filtered.map(_buildCard),
                                 ],
                               ),
@@ -193,7 +256,7 @@ class _DatListPageState extends State<DatListPage> {
       backgroundColor: _scheme.surface,
       foregroundColor: _scheme.onSurface,
       elevation: 0,
-      title: Text(_arac ? "Araç Yüklemeleri" : "Depo Transferleri",
+      title: Text(_bosalt ? "Araç Boşaltmaları" : _arac ? "Araç Yüklemeleri" : "Depo Transferleri",
           style: const TextStyle(
               fontFamily: 'Roboto', fontWeight: FontWeight.bold, fontSize: 17)),
       actions: [
@@ -203,7 +266,7 @@ class _DatListPageState extends State<DatListPage> {
           builder: (_, count, __) => count > 0
               ? IconButton(
                   tooltip:
-                      "$count ${_arac ? 'araç yükleme' : 'DAT'} bekliyor — sync için tıkla",
+                      "$count $_ad bekliyor — sync için tıkla",
                   onPressed: () => Navigator.push(
                       context,
                       PermissionMaterialPageRoute(
@@ -303,7 +366,18 @@ class _DatListPageState extends State<DatListPage> {
 
   Widget _buildOfflineCard(OfflineQueueItem item) {
     final dat = item.payload['dat'] as Map<String, dynamic>;
-    final belgeNo = '${dat['belgeseri'] ?? ''}-${dat['belgeno'] ?? ''}';
+    final belgeNo = dat['belgeno']?.toString() ?? '';
+    final seri = dat['belgeseri']?.toString() ?? '';
+    final number =
+        belgeNo.startsWith('Y-') || seri.isEmpty ? belgeNo : '$seri-$belgeNo';
+    final sending = _offline.isSending(item);
+    final status = sending
+        ? 'Gönderiliyor'
+        : switch (item.status) {
+            'draft' => 'Çevrim dışı taslak',
+            'error' => 'Gönderilemedi',
+            _ => 'Gönderim bekliyor',
+          };
     final tarih =
         dat['tarih'] != null ? DateTime.tryParse(dat['tarih'] as String) : null;
     final cikisSube = _subeMap[dat['subeid'] as int?] ?? '-';
@@ -311,21 +385,19 @@ class _DatListPageState extends State<DatListPage> {
     final kalemSayisi = (item.payload['kalemler'] as List?)?.length ?? 0;
 
     return ErpTransferCard(
-        number: belgeNo.trim() == '-' ? 'Yeni Transfer' : belgeNo,
+        number: number.isEmpty ? _ad : number,
         date: tarih == null ? '-' : _dateFmt.format(tarih),
         source: cikisSube,
         target: girisSube,
-        status: 'Gönderim Bekliyor',
+        status: status,
         statusColor: _offlineColor,
         itemCount: kalemSayisi,
         offline: true,
-        onMenu: () => _showOfflineKartMenu(item),
-        onTap: () async {
-          final result = await Navigator.push(
-              context,
-              PermissionMaterialPageRoute(
-                  builder: (_) => _duzenleSayfa(queueItem: item)));
-          if (result == true && mounted) _load();
+        onMenu: () {
+          if (!sending) _showOfflineKartMenu(item);
+        },
+        onTap: () {
+          if (!sending) _belgeyiAc(_duzenleSayfa(queueItem: item));
         });
   }
 
@@ -343,27 +415,29 @@ class _DatListPageState extends State<DatListPage> {
             decoration: BoxDecoration(
                 color: _scheme.outlineVariant,
                 borderRadius: BorderRadius.circular(2))),
+        if (item.errorMessage != null)
+          ListTile(
+            leading: Icon(Icons.info_outline, color: _offlineColor),
+            title: Text(item.errorMessage!),
+          ),
         ListTile(
           leading: const Icon(Icons.edit_outlined, color: Colors.blue),
           title: const Text("Düzenle"),
           onTap: () async {
             Navigator.pop(context);
-            final result = await Navigator.push(
-                context,
-                PermissionMaterialPageRoute(
-                    builder: (_) => _duzenleSayfa(queueItem: item)));
-            if (result == true && mounted) _load();
+            await _belgeyiAc(_duzenleSayfa(queueItem: item));
           },
         ),
-        ListTile(
-          leading: const Icon(Icons.sync_rounded, color: Colors.green),
-          title: const Text("Şimdi Gönder"),
-          onTap: () async {
-            Navigator.pop(context);
-            await OfflineService.instance.retryItem(item.localId);
-            if (mounted) _load();
-          },
-        ),
+        if (!_offline.useOfflineData && item.status != 'draft')
+          ListTile(
+            leading: const Icon(Icons.sync_rounded, color: Colors.green),
+            title: const Text("Şimdi Gönder"),
+            onTap: () async {
+              Navigator.pop(context);
+              await OfflineService.instance.retryItem(item.localId);
+              if (mounted) _load();
+            },
+          ),
         ListTile(
           leading: Icon(Icons.delete_outline, color: Colors.red.shade600),
           title: Text("Sil",
@@ -377,8 +451,8 @@ class _DatListPageState extends State<DatListPage> {
                     "Bu kayıt henüz gönderilmedi. Silinirse kaybolur. Emin misiniz?",
                 destructive: true);
             if (ok == true) {
-              await OfflineService.instance.deleteItem(item.localId);
-              if (mounted) setState(() => _offlineItems.remove(item));
+              await _offline.deleteItem(item.localId);
+              if (mounted) await _load();
             }
           },
         ),
@@ -396,13 +470,7 @@ class _DatListPageState extends State<DatListPage> {
         statusColor: BelgeDurumHelper.renkById(d.belgedurum),
         itemCount: d.dathareket.length,
         onMenu: () => _showKartMenu(context, d),
-        onTap: () async {
-          final result = await Navigator.push(
-              context,
-              PermissionMaterialPageRoute(
-                  builder: (_) => _duzenleSayfa(datId: d.id)));
-          if (result == true && mounted) _load();
-        },
+        onTap: () => _belgeyiAc(_duzenleSayfa(belge: d)),
       );
 
   void _showKartMenu(BuildContext context, DatDto d) {
@@ -427,11 +495,7 @@ class _DatListPageState extends State<DatListPage> {
               title: const Text("Düzenle"),
               onTap: () async {
                 Navigator.pop(context);
-                final result = await Navigator.push(
-                    context,
-                    PermissionMaterialPageRoute(
-                        builder: (_) => _duzenleSayfa(datId: d.id)));
-                if (result == true && mounted) _load();
+                await _belgeyiAc(_duzenleSayfa(belge: d));
               },
             ),
           ],
@@ -627,9 +691,10 @@ class _DatListPageState extends State<DatListPage> {
     final manuelOffline = await OfflineService.instance.getOfflineMode();
     final internetYok = !OfflineService.instance.isOnline.value;
     if (manuelOffline || internetYok) {
-      await OfflineService.instance.enqueue('dat_delete', {'datId': d.id!});
-      if (mounted)
-        UiFeedback.showSuccess(context, "Silme işlemi kuyruğa alındı");
+      await _offline.enqueue('dat_delete', {'datId': d.id!});
+      if (!mounted) return;
+      UiFeedback.showSuccess(context, "Silme işlemi kuyruğa alındı");
+      await _load();
       return;
     }
 
@@ -638,8 +703,9 @@ class _DatListPageState extends State<DatListPage> {
       final token = prefs.getString("token_final") ?? "";
       await _service.deleteDat(token, d.id!);
       if (mounted) {
+        setState(() => _list = _list.where((item) => item.id != d.id).toList());
         UiFeedback.showDeleted(context, "$_ad silindi");
-        _load();
+        await _load();
       }
     } catch (e) {
       if (mounted) UiFeedback.showException(context, e);
@@ -654,7 +720,7 @@ class _DatListPageState extends State<DatListPage> {
           Icon(_arac ? Icons.local_shipping_rounded : Icons.swap_horiz_rounded,
               size: 64, color: _scheme.outlineVariant),
           const SizedBox(height: 12),
-          Text(_arac ? "Araç yükleme bulunamadı" : "Transfer bulunamadı",
+          Text(_arac ? "$_ad bulunamadı" : "Transfer bulunamadı",
               style: TextStyle(
                   fontFamily: 'Roboto',
                   color: _scheme.onSurfaceVariant,

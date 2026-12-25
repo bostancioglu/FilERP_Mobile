@@ -1,3 +1,6 @@
+import '../auth/operation_visibility.dart';
+import '../cache/document_lookup_service.dart';
+import '../offline/offline_service.dart';
 import '../ebelge/portal_service.dart';
 import 'dart:convert';
 /*import 'package:flutter/foundation.dart';*/
@@ -11,7 +14,20 @@ import '../../models/entities/fatura/fatura_create_dto.dart';
 import '../../models/entities/fatura/fatura_update_dto.dart';
 import '../../models/entities/fatura/faturahareket_dto.dart';
 
+class FaturaKalemKayitHatasi implements Exception {
+  final String mesaj;
+  const FaturaKalemKayitHatasi(this.mesaj);
+
+  @override
+  String toString() => mesaj;
+}
+
 class FaturaService {
+  // Araç yükleme ile aynı aralık. API, aynı kullanıcının aynı uçtaki
+  // yazma istekleri için 500 ms boyunca işlem tekrarı kontrolü yapar.
+  static const _kalemKayitAraligi = Duration(milliseconds: 700);
+  static final _sonKalemKaydi = Stopwatch();
+  static Future<void> _kalemKayitSirasi = Future<void>.value();
 
   Map<String, String> _headers(String token) => {
     "Content-Type": "application/json",
@@ -22,14 +38,11 @@ class FaturaService {
   //  SATIŞ FATURASI - LİSTE
   // =================================================
   Future<List<FaturaListDto>> getSatisFaturaList(String token) async {
-    final res = await http.get(
-      Uri.parse("${ApiConfig.baseUrl}/Fatura"),
-      headers: _headers(token),
-    );
-    if (res.statusCode != 200) throw Exception(parseApiError(res));
-    final body = jsonDecode(res.body);
-    final List list = body["Data"] ?? [];
-    return list.map((e) => FaturaListDto.fromJson(e as Map<String, dynamic>)).toList();
+    final rows = await DocumentLookupService.get(
+        token, 'Fatura', (row) => row,
+        offline: OfflineService.instance.useOfflineData);
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(rows).map(FaturaListDto.fromJson).toList();
   }
 
   // =================================================
@@ -79,13 +92,37 @@ class FaturaService {
   //  faturaid, dto içinde dolu olmalı
   // =================================================
   Future<String?> saveRowSingle(String token, FaturahareketDto dto) async {
+    final body = jsonEncode(dto.toJson());
+    final kayit = _kalemKayitSirasi.then((_) async {
+      if (_sonKalemKaydi.isRunning) {
+        final kalan = _kalemKayitAraligi - _sonKalemKaydi.elapsed;
+        if (kalan > Duration.zero) await Future<void>.delayed(kalan);
+      }
+
+      try {
+        return await _saveRowSingle(token, body);
+      } finally {
+        _sonKalemKaydi
+          ..reset()
+          ..start();
+      }
+    });
+    // Bir kalemin hatası, sıradaki kalemlerin gönderilmesini engellemez.
+    _kalemKayitSirasi = kayit.then<void>((_) {},
+        onError: (Object error, StackTrace stackTrace) {});
+    return kayit;
+  }
+
+  Future<String?> _saveRowSingle(String token, String body) async {
     final res = await http.post(
       Uri.parse("${ApiConfig.baseUrl}/Faturahareket/SaveSingle"),
       headers: _headers(token),
-      body: jsonEncode(dto.toJson()),
+      body: body,
     );
     if (res.statusCode != 200 && res.statusCode != 201) {
-      throw Exception("[${res.statusCode}] ${parseApiError(res)}\n\nHam Yanıt: ${res.body}");
+      throw FaturaKalemKayitHatasi(res.statusCode < 500
+          ? parseApiError(res)
+          : 'Sunucu kalemi kaydedemedi.');
     }
     try {
       final body = jsonDecode(res.body);
@@ -180,7 +217,8 @@ class FaturaService {
     if (res.statusCode != 200) throw Exception(parseApiError(res));
     final body = jsonDecode(res.body);
     final List list = body["Data"] ?? [];
-    return list.map((e) => FaturaListDto.fromJson(e as Map<String, dynamic>)).toList();
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(list.whereType<Map<String, dynamic>>()).map((e) => FaturaListDto.fromJson(e)).toList();
   }
 
   // =================================================

@@ -1,3 +1,4 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/erp_page_style.dart';
 import 'package:flutter/material.dart';
@@ -466,7 +467,7 @@ class _SatirEkleSheetState extends State<_SatirEkleSheet> {
                   return GestureDetector(
                     onTap: () => setState(() => _tip = t),
                     child: AnimatedContainer(
-                      duration: Duration(milliseconds: 150),
+                      duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 150),
                       padding:
                           EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
@@ -568,7 +569,7 @@ class _SatirEkleSheetState extends State<_SatirEkleSheet> {
                     return GestureDetector(
                       onTap: () => setState(() => _ayiriciKar = k),
                       child: AnimatedContainer(
-                        duration: Duration(milliseconds: 120),
+                        duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 120),
                         margin: EdgeInsets.only(right: 8),
                         padding:
                             EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -640,7 +641,7 @@ class _SatirEkleSheetState extends State<_SatirEkleSheet> {
                       child: GestureDetector(
                         onTap: () => setState(() => _logoBoyu = lb),
                         child: AnimatedContainer(
-                          duration: Duration(milliseconds: 120),
+                          duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 120),
                           margin: EdgeInsets.only(
                               right: lb != LogoBoyu.buyuk ? 8 : 0),
                           padding: EdgeInsets.symmetric(vertical: 10),
@@ -799,7 +800,7 @@ class _SatirEkleSheetState extends State<_SatirEkleSheet> {
       GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: Duration(milliseconds: 120),
+          duration: ErpMotion.reduced(context) ? Duration.zero : const Duration(milliseconds: 120),
           padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
               color: active

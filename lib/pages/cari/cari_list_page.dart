@@ -11,6 +11,8 @@ import 'cari_ekle_page.dart';
 import '../../helpers/response.dart';
 import '../../widgets/yetki_hatasi_widget.dart';
 import '../../services/offline/offline_service.dart';
+import '../../services/rapor/liste_bakiye_service.dart';
+import '../rapor/ortak/rapor_modelleri.dart';
 
 // Avatar için isim bazlı renk paleti
 class CariListPage extends StatefulWidget {
@@ -25,6 +27,9 @@ class _CariListPageState extends State<CariListPage> {
   List<CariDtoLite> filtered = [];
   bool loading = true;
   bool _yetkiHatasi = false;
+  bool _balanceLoading = true;
+  ListeBakiyesi<Map<int, double>>? _balances;
+  int _request = 0;
 
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -43,18 +48,31 @@ class _CariListPageState extends State<CariListPage> {
   bool _offlineVeri = false;
 
   Future<void> loadCariler() async {
+    final request = ++_request;
+    final revision = AuthorizationSession.instance.revision;
+    if (!mounted) return;
+    setState(() {
+      _balanceLoading = true;
+      _balances = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final internetYokOnceden = !OfflineService.instance.isOnline.value;
+      final internetYokOnceden = OfflineService.instance.useOfflineData;
       final data = await CariService().getCariler(token);
+      if (!mounted || request != _request ||
+          revision != AuthorizationSession.instance.revision) return;
       setState(() {
         allCariler = data;
-        filtered = List.from(data);
         loading = false;
+        _yetkiHatasi = false;
         _offlineVeri = internetYokOnceden;
       });
+      search(_searchCtrl.text);
+      await _loadBalances(token, request, revision);
     } catch (e) {
+      if (!mounted || request != _request ||
+          revision != AuthorizationSession.instance.revision) return;
       if (e is YetkiHatasi) {
         if (mounted)
           setState(() {
@@ -66,6 +84,36 @@ class _CariListPageState extends State<CariListPage> {
         debugPrint("Cari Listesi Hatası: $e");
       }
     }
+  }
+
+  Future<void> _loadBalances(String token, int request, int revision) async {
+    ListeBakiyesi<Map<int, double>>? balances;
+    try {
+      balances = await const ListeBakiyeService().customers(token, allCariler);
+    } catch (_) {
+      // Keep the customer list available when balances cannot be loaded.
+    }
+    if (mounted &&
+        request == _request &&
+        revision == AuthorizationSession.instance.revision) {
+      setState(() {
+        _balances = balances;
+        _balanceLoading = false;
+      });
+    }
+  }
+
+  String _balanceText(int? id) {
+    final balances = _balances;
+    final balance = balances?.values[id];
+    if (balance == null) {
+      return _balanceLoading
+          ? 'Şube bakiyesi sorgulanıyor'
+          : 'Bakiye: 0,00 ₺';
+    }
+    final label = balances!.cached ? 'Son bakiye' : 'Bakiye';
+    final direction = balance.abs() < 0.005 ? '' : (balance > 0 ? ' B' : ' A');
+    return '$label: ${rapTutar(balance.abs())} ₺$direction';
   }
 
   void search(String text) {
@@ -104,7 +152,9 @@ class _CariListPageState extends State<CariListPage> {
                     if (_offlineVeri) _buildOfflineBanner(),
                     _buildSearchBar(scheme),
                     if (!loading && !_yetkiHatasi) _buildCountHeader(scheme),
-                    Expanded(child: _buildList()),
+                    Expanded(child: RefreshIndicator(
+                      onRefresh: loadCariler, child: _buildList(),
+                    )),
                   ],
                 ),
       floatingActionButton: _buildFab(),
@@ -233,6 +283,7 @@ class _CariListPageState extends State<CariListPage> {
   Widget _buildList() {
     if (filtered.isEmpty) return _buildEmptyState();
     return ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
         itemCount: filtered.length,
         itemBuilder: (_, i) => _buildCardContent(filtered[i]));
@@ -275,6 +326,7 @@ class _CariListPageState extends State<CariListPage> {
         code: c.Kod ?? '',
         icon: Icons.business_outlined,
         details: [
+          _balanceText(c.Id),
           if (c.Vergino?.isNotEmpty == true) 'VKN: ${c.Vergino}',
           if (c.Vergidairesi?.isNotEmpty == true) c.Vergidairesi!,
           if (c.Vadegunu != null && c.Vadegunu! > 0) '${c.Vadegunu} gün vade',

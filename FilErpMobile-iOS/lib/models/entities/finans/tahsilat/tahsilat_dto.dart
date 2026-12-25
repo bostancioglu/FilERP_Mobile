@@ -1,5 +1,6 @@
 class TahsilatDto {
   final String? Id;           // Guid
+  final int? Kayityapankulid;
   final int?    Firmaid;
   final int?    Sirketid;
   final int?    Subeid;
@@ -40,6 +41,7 @@ class TahsilatDto {
 
   TahsilatDto({
     this.Id,
+    this.Kayityapankulid,
     this.Firmaid,
     this.Sirketid,
     this.Subeid,
@@ -88,6 +90,7 @@ class TahsilatDto {
 
     return TahsilatDto(
       Id:                   json['Id']?.toString(),
+      Kayityapankulid:       int.tryParse('${json['Kayityapankulid'] ?? json['kayityapankulid']}'),
       Firmaid:              json['Firmaid'],
       Sirketid:             json['Sirketid'],
       Subeid:               json['Subeid'],

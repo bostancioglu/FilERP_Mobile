@@ -70,6 +70,17 @@ void main() {
                           SubeDto(id: 22, sirketId: 2, ad: 'Erzurum Şubesi')
                         ], kullaniciDetay: KullaniciDto(kullaniciAdi: 'demo'))
                       : const LoginPage())));
+          if (scenario == 'login') {
+            await tester.pump(const Duration(milliseconds: 450));
+            final brand = find.byKey(const ValueKey('auth-brand'));
+            final start = tester.getCenter(brand).dy;
+            await previews.captureReport(
+                tester, key, 'intro_${brightness.name}');
+            await tester.pump(const Duration(milliseconds: 850));
+            expect(tester.getCenter(brand).dy, lessThan(start - 120));
+            await previews.captureReport(
+                tester, key, 'rise_${brightness.name}');
+          }
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           final authContext = tester.element(find.byType(Scaffold).first);
@@ -189,6 +200,10 @@ void main() {
                 {'Kullaniciadi': 'demo', 'Sifre': 'preview-pass'});
             loginSuccess = true;
             await tester.tap(find.text('Giriş Yap').last);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 250));
+            expect(find.text('Doğrulandı'), findsOneWidget);
+            await tester.pump(const Duration(milliseconds: 400));
             await tester.pumpAndSettle();
             expect(find.byType(SirketSubeSecimPage), findsOneWidget);
           }

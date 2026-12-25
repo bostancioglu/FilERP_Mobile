@@ -1,20 +1,34 @@
+import '../../services/stok/stok_sayim_service.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import '../../theme/theme_controller.dart' show AnimationMode, animationsEnabled, ThemeController;
+import '../../services/fatura/satis_fatura_offline_service.dart';
+import '../../services/finans/tahsilat_service.dart';
+import '../../services/finans/negotiable_collection_service.dart';
+import '../../services/auth/operation_visibility.dart';
+import '../../services/auth/authorization_session.dart';
+import '../../helpers/response.dart';
+import '../fatura/Satisfaturasi/fatura_ekle_page.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import 'package:FilERP/widgets/corporate_menu_icon.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/erp_page_style.dart';
 import 'tema_secim_page.dart';
+import 'bildirim_gonder_page.dart';
+import '../../services/bildirim/bildirim_yetki.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../helpers/barcode_reader_preferences.dart';
 import '../../helpers/belge_turu_couples.dart';
 import '../../helpers/weighted_barcode_helper.dart';
 import '../../services/offline/offline_service.dart';
 import '../../services/update/update_service.dart';
 import '../../models/entities/depo/depo_dto.dart';
-import '../../services/depo/depo_service.dart';
+import '../../services/depo/dat/dat_service.dart';
 import '../../helpers/varsayilan_depo_helper.dart';
+import '../../helpers/ui_feedback.dart';
 import '../../models/entities/finans/kasa_islem/kasa_dto.dart';
 import '../../services/finans/kasa_tanim_service.dart';
 import '../../helpers/varsayilan_kasa_helper.dart';
@@ -24,6 +38,7 @@ import '../../helpers/varsayilan_proje_helper.dart';
 import '../../widgets/erp_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../depo/dat/dat_ekle_page.dart';
+import '../depo/dat/arac_yukle_ekle_page.dart';
 
 enum _UpdateState {
   idle,
@@ -52,6 +67,8 @@ class _AyarlarPageState extends State<AyarlarPage> {
   final _svc = OfflineService.instance;
 
   bool _offlineMode = false;
+  bool _onlyOwnOperations = true;
+  bool _savingOperationVisibility = false;
   bool _loading = true;
   List<OfflineQueueItem> _items = [];
   List<BarcodeScanHistoryItem> _barcodeHistory = [];
@@ -132,6 +149,30 @@ class _AyarlarPageState extends State<AyarlarPage> {
   Future<void> _varsayilanProjeTemizle() async {
     await VarsayilanProjeHelper.setSecilenId(null);
     if (mounted) setState(() => _varsayilanProje = null);
+  }
+
+  Future<void> _chooseAnimationMode() async {
+    final selected = await showModalBottomSheet<AnimationMode>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Animasyonlar', style: Theme.of(ctx).textTheme.titleMedium),
+          for (final mode in AnimationMode.values)
+            ListTile(
+              title: Text(mode.label),
+              subtitle: mode == AnimationMode.automatic
+                  ? const Text('M3 ve Urovo’da kapalı, diğer cihazlarda açık')
+                  : null,
+              trailing: mode == ThemeController.animationMode.value
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () => Navigator.pop(ctx, mode),
+            ),
+        ]),
+      ),
+    );
+    if (selected != null) await ThemeController.setAnimationMode(selected);
   }
 
   Widget _settingRow(
@@ -219,68 +260,126 @@ class _AyarlarPageState extends State<AyarlarPage> {
 
   // ── Varsayılan depo ──────────────────────────────────────────────────────
   DepoDto? _varsayilanDepo;
-  List<DepoDto> _depolar = [];
+  DepoDto? _varsayilanCikisDeposu;
   bool _depoYukleniyor = false;
+  bool _cikisDeposuYukleniyor = false;
 
-  Future<List<DepoDto>> _depolariGetir() async {
-    if (_depolar.isNotEmpty) return _depolar;
+  Future<List<DepoDto>> _subeDepolariniGetir() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString("token_final") ?? "";
-    _depolar = await DepoService().getDepoList(token);
-    return _depolar;
+    final subeId = prefs.getInt('sube_id');
+    if (subeId == null || subeId <= 0) return [];
+    return DatService().getDepoListBySubeId(
+      prefs.getString('token_final') ?? '',
+      subeId,
+      offline: _svc.useOfflineData,
+    );
   }
 
   Future<void> _loadVarsayilanDepo() async {
-    final id = await VarsayilanDepoHelper.getSecilenId();
-    if (id == null) return;
     try {
-      final liste = await _depolariGetir();
-      final bulunan = liste.where((d) => d.id == id).firstOrNull;
-      if (mounted) setState(() => _varsayilanDepo = bulunan);
+      final subeDepolari = await _subeDepolariniGetir();
+      final cikisId = await VarsayilanDepoHelper.getCikisId(subeDepolari);
+      final plasiyerId = await VarsayilanDepoHelper.getSecilenId();
+      if (!mounted) return;
+      setState(() {
+        _varsayilanCikisDeposu =
+            subeDepolari.where((depo) => depo.id == cikisId).firstOrNull;
+        _varsayilanDepo =
+            subeDepolari.where((depo) => depo.id == plasiyerId).firstOrNull;
+      });
     } catch (_) {}
   }
 
-  Future<void> _varsayilanDepoSec() async {
-    setState(() => _depoYukleniyor = true);
+  Future<void> _varsayilanDepoSec({required bool cikis}) async {
+    final baslik = cikis ? 'Merkez Depo' : 'Plasiyer Depo';
+    void yukleniyor(bool durum) {
+      if (!mounted) return;
+      setState(() {
+        if (cikis) {
+          _cikisDeposuYukleniyor = durum;
+        } else {
+          _depoYukleniyor = durum;
+        }
+      });
+    }
+
+    yukleniyor(true);
     List<DepoDto> liste;
     try {
-      liste = await _depolariGetir();
+      liste = await _subeDepolariniGetir();
     } catch (e) {
       if (mounted) {
-        setState(() => _depoYukleniyor = false);
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text("Depo listesi alınamadı: $e")));
       }
       return;
+    } finally {
+      yukleniyor(false);
     }
     if (!mounted) return;
-    setState(() => _depoYukleniyor = false);
+    if (liste.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Seçilebilecek depo bulunamadı.')));
+      return;
+    }
     final secilen = await showErpSelector<DepoDto>(
       context: context,
-      title: "Varsayılan Depo",
+      title: baslik,
       hintText: "Depo Kodu veya Adı...",
       items: liste,
-      itemText: (d) => "${d.kod ?? ''} - ${d.ad ?? ''}",
+      itemText: (depo) => "${depo.kod ?? ''} - ${depo.ad ?? ''}",
     );
-    if (secilen == null || secilen.id == null) return;
-    await VarsayilanDepoHelper.setSecilenId(secilen.id);
-    if (mounted) setState(() => _varsayilanDepo = secilen);
+    final id = secilen?.id;
+    if (id == null || !mounted) return;
+    final digerId = cikis
+        ? await VarsayilanDepoHelper.getSecilenId()
+        : await VarsayilanDepoHelper.getCikisId(liste);
+    if (!mounted) return;
+    if (id == digerId) {
+      UiFeedback.showWarning(context, 'Merkez Depo ve Plasiyer Depo farklı olmalı.');
+      return;
+    }
+    if (cikis) {
+      await VarsayilanDepoHelper.setCikisId(id);
+    } else {
+      await VarsayilanDepoHelper.setSecilenId(id);
+    }
+    if (!mounted) return;
+    setState(() {
+      if (cikis) {
+        _varsayilanCikisDeposu = secilen;
+      } else {
+        _varsayilanDepo = secilen;
+      }
+    });
   }
 
-  Future<void> _varsayilanDepoTemizle() async {
-    await VarsayilanDepoHelper.setSecilenId(null);
-    if (mounted) setState(() => _varsayilanDepo = null);
+  Future<void> _varsayilanDepoTemizle({required bool cikis}) async {
+    if (cikis) {
+      await VarsayilanDepoHelper.setCikisId(null);
+    } else {
+      await VarsayilanDepoHelper.setSecilenId(null);
+    }
+    if (!mounted) return;
+    setState(() {
+      if (cikis) {
+        _varsayilanCikisDeposu = null;
+      } else {
+        _varsayilanDepo = null;
+      }
+    });
   }
 
-  Widget _buildVarsayilanDepoKarti() => _defaultRow(
-      icon: Icons.warehouse_outlined,
-      title: 'Varsayılan Depo',
-      value: _varsayilanDepo == null
-          ? null
-          : '${_varsayilanDepo!.kod ?? ''} - ${_varsayilanDepo!.ad ?? ''}',
-      loading: _depoYukleniyor,
-      select: _varsayilanDepoSec,
-      clear: _varsayilanDepoTemizle);
+  Widget _buildVarsayilanDepoKarti({bool cikis = false}) {
+    final depo = cikis ? _varsayilanCikisDeposu : _varsayilanDepo;
+    return _defaultRow(
+        icon: cikis ? Icons.output_outlined : Icons.warehouse_outlined,
+        title: cikis ? 'Merkez Depo' : 'Plasiyer Depo',
+        value: depo == null ? null : '${depo.kod ?? ''} - ${depo.ad ?? ''}',
+        loading: cikis ? _cikisDeposuYukleniyor : _depoYukleniyor,
+        select: () => _varsayilanDepoSec(cikis: cikis),
+        clear: () => _varsayilanDepoTemizle(cikis: cikis));
+  }
 
   // ── Varsayılan kasa (plasiyer kasası otomatik bulunamazsa yedek) ──────────
   KasaDto? _varsayilanKasa;
@@ -369,15 +468,25 @@ class _AyarlarPageState extends State<AyarlarPage> {
     }
   }
 
+  BarcodeReaderPreferences _barcodeReader = const BarcodeReaderPreferences(
+    mode: BarcodeInputMode.automatic,
+    isM3: false,
+    soundEnabled: true,
+  );
+
   Future<void> _load() async {
     await WeightedBarcodeHelper.ensureLoaded();
+    final barcodeReader = await BarcodeReaderPreferences.load();
     final pkgInfo = await PackageInfo.fromPlatform();
+    final onlyOwnOperations = await OperationVisibility.enabled();
     if (mounted) {
       setState(() {
         _offlineMode = _svc.offlineMode.value;
+        _onlyOwnOperations = onlyOwnOperations;
         _items = _svc.getAll();
         _barcodeHistory = _svc.getBarcodeScanHistory();
         _weightedRules = WeightedBarcodeHelper.getCachedRules();
+        _barcodeReader = barcodeReader;
         _currentVersion = pkgInfo.version;
         _loading = false;
       });
@@ -394,6 +503,51 @@ class _AyarlarPageState extends State<AyarlarPage> {
       // Kısa gecikme sonrası indirmeyi otomatik başlat
       await Future.delayed(Duration(milliseconds: 600));
       if (mounted) _startDownload();
+    }
+  }
+
+  Future<void> _setOperationVisibility(bool value) async {
+    setState(() => _savingOperationVisibility = true);
+    try {
+      String? password;
+      if (!value) {
+        final hasPassword = await OperationVisibility.hasPassword();
+        if (!mounted) return;
+        if (!hasPassword) {
+          UiFeedback.showError(context, 'Önce yönetici bir ayar şifresi belirlemeli.');
+          return;
+        }
+        password = await _askOperationPassword();
+        if (password == null || !mounted) return;
+      }
+      await OperationVisibility.setEnabled(value, password: password);
+      if (mounted) setState(() => _onlyOwnOperations = value);
+    } on YetkiHatasi catch (error) {
+      if (mounted) UiFeedback.showError(context, error.mesaj);
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      if (mounted) setState(() => _savingOperationVisibility = false);
+    }
+  }
+
+  Future<String?> _askOperationPassword({bool create = false}) =>
+      showDialog<String>(
+        context: context,
+        builder: (_) => _OperationPasswordDialog(create: create),
+      );
+
+  Future<void> _setOperationPassword() async {
+    final password = await _askOperationPassword(create: true);
+    if (password == null || !mounted) return;
+    setState(() => _savingOperationVisibility = true);
+    try {
+      await OperationVisibility.setPassword(password);
+      if (mounted) UiFeedback.showSuccess(context, 'Ayar şifresi kaydedildi.');
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      if (mounted) setState(() => _savingOperationVisibility = false);
     }
   }
 
@@ -495,6 +649,9 @@ class _AyarlarPageState extends State<AyarlarPage> {
       body: _loading
           ? Center(child: CircularProgressIndicator())
           : DefaultTabController(
+              animationDuration: ErpMotion.reduced(context)
+                  ? Duration.zero
+                  : kTabScrollDuration,
               length: 3,
               child: Column(
                 children: [
@@ -539,11 +696,68 @@ class _AyarlarPageState extends State<AyarlarPage> {
                                       builder: (_) => const TemaSecimPage())),
                             )),
                             SizedBox(height: 8),
+                            ValueListenableBuilder<AnimationMode>(
+                              valueListenable: ThemeController.animationMode,
+                              builder: (_, mode, __) {
+                                final enabled = animationsEnabled.value;
+                                return _settingRow(
+                                  icon: Icons.animation_rounded,
+                                  title: 'Animasyonlar',
+                                  value: mode == AnimationMode.automatic
+                                      ? 'Otomatik · ${enabled ? "Açık" : "Kapalı"}'
+                                      : mode.label,
+                                  onTap: _chooseAnimationMode,
+                                  trailing: Switch(
+                                    key: const ValueKey('erp-animations'),
+                                    value: enabled,
+                                    onChanged: ThemeController.setAnimations,
+                                  ),
+                                );
+                              },
+                            ),
+                            SizedBox(height: 8),
                             _buildBaglantiKarti(),
                             SizedBox(height: 8),
                             _buildOfflineToggle(),
                             SizedBox(height: 8),
+                            _settingRow(
+                              icon: Icons.person_outline_rounded,
+                              title: 'Sadece kendi işlemlerimi göster',
+                              value: 'İşlem listeleri ve hareket raporları',
+                              trailing: Switch(
+                                value: _onlyOwnOperations,
+                                onChanged: _savingOperationVisibility
+                                    ? null
+                                    : _setOperationVisibility,
+                              ),
+                            ),
+                            SizedBox(height: 8),
+                            if (bildirimGonderebilir) ...[
+                              _settingRow(
+                                icon: Icons.campaign_rounded,
+                                title: 'Bildirim Gönder',
+                                value: 'Mobil kullanıcılara duyuru',
+                                onTap: () => Navigator.push(
+                                    context,
+                                    PermissionMaterialPageRoute(
+                                        builder: (_) =>
+                                            const BildirimGonderPage())),
+                              ),
+                              SizedBox(height: 8),
+                            ],
+                            if (AuthorizationSession.instance.isAdmin) ...[
+                              _settingRow(
+                                icon: Icons.lock_outline_rounded,
+                                title: 'İşlem görünürlüğü şifresi',
+                                onTap: _savingOperationVisibility
+                                    ? null
+                                    : _setOperationPassword,
+                              ),
+                              SizedBox(height: 8),
+                            ],
                             _buildVarsayilanDepoKarti(),
+                            SizedBox(height: 8),
+                            _buildVarsayilanDepoKarti(cikis: true),
                             SizedBox(height: 8),
                             _buildVarsayilanKasaKarti(),
                             SizedBox(height: 8),
@@ -572,6 +786,8 @@ class _AyarlarPageState extends State<AyarlarPage> {
                         ListView(
                           padding: EdgeInsets.all(12),
                           children: [
+                            _buildBarcodeReaderSection(),
+                            const SizedBox(height: 16),
                             _buildWeightedBarcodeSection(),
                             SizedBox(height: 20),
                             _buildBarcodeHistorySection(),
@@ -888,7 +1104,10 @@ class _AyarlarPageState extends State<AyarlarPage> {
       icon: Icons.cloud_off_outlined,
       title: 'Çevrimdışı Mod',
       value: _offlineMode ? 'Açık' : 'Kapalı',
-      trailing: Switch(value: _offlineMode, onChanged: _toggleOffline));
+      trailing: Switch(
+          key: const ValueKey('offline-mode'),
+          value: _offlineMode,
+          onChanged: _toggleOffline));
 
   // ─── KUYRUK BAŞLIĞI ───────────────────────────────────────────────────────
   Widget _buildKuyrukBaslik() {
@@ -1010,6 +1229,7 @@ class _AyarlarPageState extends State<AyarlarPage> {
     required List<OfflineQueueItem> items,
   }) {
     final pendingCnt = items.where((i) => i.status == 'pending').length;
+    final draftCnt = items.where((i) => i.status == 'draft').length;
     final errorCnt = items.where((i) => i.status == 'error').length;
     final hasBorder = errorCnt > 0;
 
@@ -1070,7 +1290,7 @@ class _AyarlarPageState extends State<AyarlarPage> {
                 ])),
             SizedBox(width: 8),
             // Pending badge
-            if (pendingCnt > 0)
+            if (pendingCnt + draftCnt > 0)
               Container(
                 margin: EdgeInsets.only(right: 4),
                 padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1078,7 +1298,10 @@ class _AyarlarPageState extends State<AyarlarPage> {
                   color: _accent.withValues(alpha: .08),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text("$pendingCnt bekliyor",
+                child: Text([
+                    if (pendingCnt > 0) "$pendingCnt bekliyor",
+                    if (draftCnt > 0) "$draftCnt taslak",
+                  ].join(' · '),
                     style: TextStyle(
                         fontFamily: 'Roboto',
                         fontSize: 11,
@@ -1102,7 +1325,7 @@ class _AyarlarPageState extends State<AyarlarPage> {
                         color: _scheme.error)),
               ),
             // Sent-only: yeşil checkmark
-            if (pendingCnt == 0 && errorCnt == 0)
+            if (pendingCnt + errorCnt + draftCnt == 0)
               Container(
                 margin: EdgeInsets.only(right: 4),
                 padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1132,35 +1355,34 @@ class _AyarlarPageState extends State<AyarlarPage> {
 
   // ─── KUYRUK KARTI ─────────────────────────────────────────────────────────
   Widget _buildQueueCard(OfflineQueueItem item) {
-    final isPending = item.status == 'pending';
     final isError = item.status == 'error';
     final isSent = item.status == 'sent';
+    final isDraft = item.status == 'draft';
 
-    final statusColor = isPending
-        ? _accent
-        : isError
-            ? _scheme.error
-            : _positive;
+    final statusColor = isError
+        ? _scheme.error
+        : isSent
+            ? _positive
+            : _accent;
+    final statusBg = statusColor.withValues(alpha: .08);
+    final statusText = switch (item.status) {
+      'pending' => "Bekliyor",
+      'error' => "Hata",
+      'draft' => "Taslak",
+      _ => "Gönderildi",
+    };
+    final statusIcon = switch (item.status) {
+      'pending' => Icons.hourglass_empty_rounded,
+      'error' => Icons.error_outline_rounded,
+      'draft' => Icons.edit_note_outlined,
+      _ => Icons.check_circle_rounded,
+    };
 
-    final statusBg = isPending
-        ? _accent.withValues(alpha: .08)
-        : isError
-            ? _scheme.error.withValues(alpha: .08)
-            : _positive.withValues(alpha: .08);
-
-    final statusText = isPending
-        ? "Bekliyor"
-        : isError
-            ? "Hata"
-            : "Gönderildi";
-
-    final statusIcon = isPending
-        ? Icons.hourglass_empty_rounded
-        : isError
-            ? Icons.error_outline_rounded
-            : Icons.check_circle_rounded;
-
-    final typeLabel = _typeLabel(item.type);
+    final typeLabel = item.payload['aracBosaltma'] == true
+        ? 'Araç Boşaltma'
+        : item.payload['aracYukleme'] == true
+            ? 'Araç Yükleme'
+            : _typeLabel(item.type);
     final dateFmt = DateFormat('dd.MM.yyyy HH:mm');
 
     return Container(
@@ -1283,10 +1505,10 @@ class _AyarlarPageState extends State<AyarlarPage> {
                     }
                   },
                   itemBuilder: (_) => [
-                    if (isError && _canEdit(item.type))
+                    if ((isError || isDraft) && _canEdit(item.type))
                       const PopupMenuItem(
                           value: 'edit', child: Text('Düzenle')),
-                    if (isError)
+                    if (isError && item.payload['sendAttempted'] != true)
                       const PopupMenuItem(
                           value: 'retry', child: Text('Tekrar Dene')),
                     const PopupMenuItem(value: 'delete', child: Text('Sil')),
@@ -1298,7 +1520,7 @@ class _AyarlarPageState extends State<AyarlarPage> {
   }
 
   /// Bu kuyruk tipi için düzenleme ekranı var mı?
-  bool _canEdit(String type) => type == 'dat_full';
+  bool _canEdit(String type) => type == 'dat_full' || type == SatisFaturaOfflineService.queueType;
 
   /// İlgili düzenleme sayfasını aç, sonucu döndür
   Future<bool?> _openEditor(OfflineQueueItem item) {
@@ -1307,7 +1529,15 @@ class _AyarlarPageState extends State<AyarlarPage> {
         return Navigator.push<bool>(
             context,
             PermissionMaterialPageRoute(
-                builder: (_) => DatEklePage(queueItem: item)));
+                builder: (_) => item.payload['aracYukleme'] == true
+                    ? AracYukleEklePage(
+                        queueItem: item,
+                        aracBosaltma: item.payload['aracBosaltma'] == true,
+                      )
+                    : DatEklePage(queueItem: item)));
+      case SatisFaturaOfflineService.queueType:
+        return Navigator.push<bool>(context,
+            PermissionMaterialPageRoute(builder: (_) => FaturaEklePage(queueItem: item)));
       default:
         return Future.value(null);
     }
@@ -1315,12 +1545,20 @@ class _AyarlarPageState extends State<AyarlarPage> {
 
   String _typeLabel(String type) {
     switch (type) {
+      case StokSayimService.queueType:
+        return 'Stok Sayımı';
       case 'dat_full':
         return 'DAT — Depolar Arası Transfer';
       case 'dat_status_change':
         return 'DAT — Durum Değişikliği';
       case 'dat_delete':
         return 'DAT — Silme';
+      case SatisFaturaOfflineService.queueType:
+        return 'Satış Faturası';
+      case TahsilatService.queueType:
+        return 'Tahsilat';
+      case NegotiableCollectionService.queueType:
+        return 'Çek / Senet Tahsilatı';
       default:
         return type;
     }
@@ -1339,6 +1577,43 @@ class _AyarlarPageState extends State<AyarlarPage> {
               fontFamily: 'Roboto',
               color: _scheme.onSurfaceVariant,
               fontSize: 12)),
+    );
+  }
+
+  Widget _buildBarcodeReaderSection() {
+    return Card(
+      child: Column(
+        children: [
+          if (BarcodeReaderPreferences.supportsClipboard)
+            ListTile(
+              title: const Text('El terminali modu'),
+              subtitle: _barcodeReader.mode == BarcodeInputMode.automatic
+                  ? Text(_barcodeReader.usesClipboard ? 'Etkin: M3 pano' : 'Etkin: Standart')
+                  : null,
+              trailing: DropdownButton<BarcodeInputMode>(
+                value: _barcodeReader.mode,
+                items: [
+                  for (final mode in BarcodeInputMode.values)
+                    DropdownMenuItem(value: mode, child: Text(mode.label)),
+                ],
+                onChanged: (value) async {
+                  if (value == null ||
+                      !await BarcodeReaderPreferences.setMode(value) ||
+                      !mounted) return;
+                  setState(() => _barcodeReader = _barcodeReader.copyWith(mode: value));
+                },
+              ),
+            ),
+          SwitchListTile(
+            title: const Text('Okutma sesi'),
+            value: _barcodeReader.soundEnabled,
+            onChanged: (value) async {
+              if (!await BarcodeReaderPreferences.setSoundEnabled(value) || !mounted) return;
+              setState(() => _barcodeReader = _barcodeReader.copyWith(soundEnabled: value));
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -1808,4 +2083,75 @@ class _AyarlarPageState extends State<AyarlarPage> {
       ),
     );
   }
+}
+
+class _OperationPasswordDialog extends StatefulWidget {
+  const _OperationPasswordDialog({required this.create});
+
+  final bool create;
+
+  @override
+  State<_OperationPasswordDialog> createState() =>
+      _OperationPasswordDialogState();
+}
+
+class _OperationPasswordDialogState extends State<_OperationPasswordDialog> {
+  final _form = GlobalKey<FormState>();
+  String _password = '';
+
+  void _submit() {
+    if (_form.currentState?.validate() == true) {
+      Navigator.of(context).pop(_password);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.create ? 'Ayar şifresi belirle' : 'Ayar şifresi'),
+        scrollable: true,
+        content: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                autofocus: true,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                decoration: const InputDecoration(labelText: 'Şifre'),
+                onChanged: (value) => _password = value,
+                onFieldSubmitted: widget.create ? null : (_) => _submit(),
+                validator: (value) {
+                  if (value == null || value.isEmpty) return 'Şifreyi giriniz.';
+                  if (widget.create && value.trim().length < 8) {
+                    return 'En az 8 karakter giriniz.';
+                  }
+                  return null;
+                },
+              ),
+              if (widget.create)
+                TextFormField(
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: 'Şifre tekrar'),
+                  onFieldSubmitted: (_) => _submit(),
+                  validator: (value) =>
+                      value == _password ? null : 'Şifreler eşleşmiyor.',
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            onPressed: _submit,
+            child: Text(widget.create ? 'Kaydet' : 'Doğrula'),
+          ),
+        ],
+      );
 }

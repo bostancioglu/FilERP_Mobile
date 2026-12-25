@@ -67,6 +67,8 @@ final stockMovements = [
 final customerMovements = [
   {
     'Id': 'row-1',
+    'Subeid': 0,
+    'Kayityapankulid': 17,
     'cariid': 1,
     'carikod': 'CR.001',
     'cariisim': 'Marmara Gıda Ltd. Şti.',
@@ -87,6 +89,8 @@ final customerMovements = [
   },
   {
     'Id': 'row-2',
+    'Subeid': 0,
+    'Kayityapankulid': 17,
     'cariid': 2,
     'carikod': 'CR.002',
     'cariisim': 'Kuzey Market',
@@ -99,10 +103,22 @@ final customerMovements = [
     'Alacakbakiye': 500.0,
     'Dovizbirim': 'TL'
   },
+  {
+    'Id': 'other-branch',
+    'Subeid': 2,
+    'Kayityapankulid': 26,
+    'cariid': 3,
+    'carikod': 'CR.003',
+    'cariisim': 'Diğer Şube Carisi',
+    'Belgeno': 'DIGER-SUBE',
+    'Tarih': '2026-10-29',
+    'Borctutar': 5000.0,
+  },
 ];
 final balances = [
   {
     'Cariid': 1,
+    'Subeid': 0,
     'Carikod': 'CR.001',
     'Cariisim': 'Marmara Gıda Ltd. Şti.',
     'Borc': 2000.0,
@@ -112,12 +128,21 @@ final balances = [
   },
   {
     'Cariid': 2,
+    'Subeid': 0,
     'Carikod': 'CR.002',
     'Cariisim': 'Kuzey Market',
     'Borc': 0.0,
     'Alacak': 500.0,
     'Borcdoviz': 0.0,
     'Alacakdoviz': 25.0
+  },
+  {
+    'Cariid': 3,
+    'Subeid': 2,
+    'Carikod': 'CR.003',
+    'Cariisim': 'Diğer Şube Carisi',
+    'Borc': 5000.0,
+    'Borcdoviz': 250.0,
   },
 ];
 final stockBalances = [
@@ -206,8 +231,9 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
           SharedPreferences.setMockInitialValues(
-              {'token_final': 'preview', 'sube_id': 1});
+              {'token_final': 'preview.$claims.signature', 'sube_id': 1, 'sube_adi': 'Merkez'});
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -246,6 +272,27 @@ void main() {
                 await tester.pumpAndSettle();
               }
               expect(tester.takeException(), isNull);
+              if (screen.key.startsWith('customer_')) {
+                final queries = requests.where(
+                    (request) => request.url.path.startsWith('/api/VW_Cari'));
+                expect(queries, isNotEmpty);
+                for (final query in queries) {
+                  final payload = jsonDecode(query.body) as Map;
+                  expect(query.url.path, endsWith('/VW_Carihareket/Filter'));
+                  expect(payload.containsKey('Subeid'), isFalse);
+                  if (!screen.key.endsWith('_usd_period')) {
+                    expect(payload.containsKey('Tarih1'), isFalse);
+                    expect(payload.containsKey('Tarih2'), isFalse);
+                  }
+                }
+                expect(
+                    requests.where((r) => r.url.path.contains('/VW_Kullaniciislemleri/')),
+                    isEmpty);
+                if (screen.key.startsWith('customer_balance') &&
+                    !screen.key.contains('_usd')) {
+                  expect(find.textContaining('Diğer Şube Carisi'), findsWidgets);
+                }
+              }
               await captureReport(tester, capture,
                   '${screen.key}_${design.name}_${brightness.name}');
               if (screen.key == 'center') {

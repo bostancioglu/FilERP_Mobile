@@ -62,6 +62,7 @@ const _viewModules = <String, List<int>>{
   'vw_finansbankahareket': [5030, 1004, 5101],
   'vw_finansbankatoplam': [5030, 1004, 5101],
   'vw_datdetay': [801, 5103],
+  'vw_stoksayimfark': [5079],
   'vw_finanscekalinan': [5032],
   'vw_finanscekalinanportfoy': [5033],
   'vw_finanscekalinanprotesto': [5034],

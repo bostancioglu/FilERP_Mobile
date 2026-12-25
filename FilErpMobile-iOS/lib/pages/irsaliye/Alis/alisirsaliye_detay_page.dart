@@ -552,6 +552,7 @@ class _AlisIrsaliyeDetayPageState extends State<AlisIrsaliyeDetayPage> {
         "projeid": guncellendi.projeid,
         "miktar": guncellendi.miktar,
         "miktar2": guncellendi.miktar2,
+        if (guncellendi.paketadedi != null) "paketadedi": guncellendi.paketadedi,
         "fiyat": guncellendi.fiyat ?? 0,
         "kdvorani": (guncellendi.kdvorani ?? 0) / 100,
         "tevkifatorani": guncellendi.tevkifatorani ?? 0,

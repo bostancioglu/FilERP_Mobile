@@ -1,3 +1,5 @@
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../widgets/erp_page_style.dart';
@@ -17,15 +19,7 @@ import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/plasiyer/plasiyer_dto.dart';
 import '../../../models/entities/cari/cari_dto_lite.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
-import '../../../services/finans/bankahesap_service.dart';
-import '../../../services/finans/kasa_tanim_service.dart';
 import '../../../services/finans/tahsilat_service.dart';
-import '../../../services/finans/kredikartisozlesme_service.dart';
-import '../../../services/helper/doviz_service.dart';
-import '../../../services/proje/proje_service.dart';
-import '../../../services/plasiyer/plasiyer_service.dart';
-import '../../../services/cari/cari_service.dart';
-import '../../../services/yonetim/belgeseri_service.dart';
 import '../../../services/yonetim/kur_service.dart';
 import '../../../helpers/cari_plasiyer_helper.dart';
 import '../../../helpers/kullanici_plasiyer_helper.dart';
@@ -33,7 +27,8 @@ import '../../../helpers/plasiyer_kasa_helper.dart';
 import '../../../widgets/cari_bakiye_satiri.dart';
 import '../../../helpers/varsayilan_proje_helper.dart';
 import '../../../helpers/ui_feedback.dart';
-import '../../../helpers/belge_turu_couples.dart';
+import '../../../services/cache/document_connection_error.dart';
+import '../../../helpers/varsayilan_kasa_helper.dart';
 import '../../../helpers/tahsilat_couples.dart';
 import '../../../helpers/number_format_helper.dart';
 import '../../../services/offline/offline_service.dart';
@@ -92,7 +87,14 @@ class TahsilatEklePage extends StatefulWidget {
   final TahsilatDto? editTahsilat;
   final TahsilatKaynakBelge? kaynakBelge;
 
-  const TahsilatEklePage({super.key, this.editTahsilat, this.kaynakBelge});
+  final OfflineQueueItem? queuedItem;
+  Object? get serverEdit => queuedItem?.payload['update'] == false
+      ? null
+      : editTahsilat;
+
+  const TahsilatEklePage({
+    super.key, this.editTahsilat, this.kaynakBelge, this.queuedItem,
+  });
 
   @override
   State<TahsilatEklePage> createState() => _TahsilatEklePageState();
@@ -103,11 +105,14 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _background => Theme.of(context).scaffoldBackgroundColor;
   final _svc = TahsilatService();
+  final _offline = OfflineService.instance;
+  final _temporaryNumber = 'GÇ-${DateTime.now().microsecondsSinceEpoch}';
   final _form = GlobalKey<FormState>();
   late final TabController _tabs;
 
   bool _loading = true;
   bool _saving = false;
+  String? _savedLabel;
 
   bool get _isEdit => widget.editTahsilat != null;
 
@@ -190,7 +195,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 3, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabs.addListener(() {
       if (mounted) setState(() {});
     });
@@ -227,24 +232,14 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
     setState(() => _loading = true);
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token_final') ?? '';
-    final now = DateTime.now();
-
     final results = await Future.wait([
-      CariService().getCariler(token).catchError((_) => <CariDtoLite>[]),
-      DovizService().getDovizler(token).catchError((_) => <DovizDto>[]),
-      ProjeService().getProjeList(token).catchError((_) => <ProjeDto>[]),
-      PlasiyerService()
-          .getPlasiyerler(token)
-          .catchError((_) => <PlasiyerDto>[]),
-      KasaTanimService()
-          .getAllWithoutAuth(token)
-          .catchError((_) => <KasaDto>[]),
-      BankahesapService()
-          .getAllWithoutAuth(token)
-          .catchError((_) => <BankahesapDto>[]),
-      BelgeSeriService()
-          .getAll(token, BelgeTuruCouples.tahsilat)
-          .catchError((_) => <BelgeSeriDto>[]),
+      _svc.customers(token).catchError((_) => <CariDtoLite>[]),
+      _svc.currencies(token).catchError((_) => <DovizDto>[]),
+      _svc.projects(token).catchError((_) => <ProjeDto>[]),
+      _svc.salespeople(token).catchError((_) => <PlasiyerDto>[]),
+      _svc.cashRegisters(token).catchError((_) => <KasaDto>[]),
+      _svc.bankAccounts(token).catchError((_) => <BankahesapDto>[]),
+      _svc.series(token).catchError((_) => <BelgeSeriDto>[]),
     ]);
 
     if (!mounted) return;
@@ -278,23 +273,23 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
       // Liste sunucuda plasiyere göre süzülür (AllWithoutAuth); ilk kayıt varsayılan seçilir.
       _seciliKasa = _kasalar.firstOrNull;
 
-      if (_seriler.isNotEmpty) {
-        _seciliSeri = _seriler.first.seri;
-        try {
-          final no = await _svc.getNewTahsilatNo(token, _seciliSeri!, now.year);
-          if (mounted) _belgeNoCtrl.text = no;
-        } catch (_) {}
-      }
-
-      if (kaynak != null) {
-        try {
-          final mevcutlar = await _svc.getAllByBelgeid(token, kaynak.belgeId);
-          _yapilmisTahsilat =
-              mevcutlar.fold(0.0, (s, e) => s + (e.Tahsilattutari ?? 0));
-          _yapilmisDovizTahsilat =
-              mevcutlar.fold(0.0, (s, e) => s + (e.Doviztutar ?? 0));
-        } catch (_) {}
-      }
+      _seciliSeri = _seriler.firstOrNull?.seri;
+      await _fetchNewBelgeNo();
+    }
+    final kaynak = widget.kaynakBelge;
+    if (kaynak != null) {
+      try {
+        final remote = await _svc.cachedList(token, documentId: kaynak.belgeId);
+        final queued = _svc.queuedItems(documentId: kaynak.belgeId);
+        final editingId = widget.editTahsilat?.Id;
+        final countable = [
+          ...remote.where((row) => row.Id != editingId && !queued.containsKey(row.Id)),
+          for (final entry in queued.entries)
+            if (entry.key != editingId) _svc.queuedRecord(entry.key, entry.value),
+        ];
+        _yapilmisTahsilat = countable.fold(0.0, (s, e) => s + (e.Tahsilattutari ?? 0));
+        _yapilmisDovizTahsilat = countable.fold(0.0, (s, e) => s + (e.Doviztutar ?? 0));
+      } catch (_) {}
     }
 
     // Plasiyer kullanıcısı ise plasiyer kendisi olarak gelir ve değiştirilemez.
@@ -303,10 +298,16 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
       _plasiyerKilitli = true;
       final own = _plasiyerler.where((p) => p.Id == kp.plasiyerid).firstOrNull;
       if (own != null) _seciliPlasiyer = own;
-    }
-    if (kp.kilitli) {
-      _plasiyerKasa = await PlasiyerKasaHelper.getir(token, kp.plasiyerid,
-          mevcutKasalar: _kasalar, kilitli: true);
+      if (_offline.useOfflineData) {
+        final defaultId = await VarsayilanKasaHelper.getSecilenId();
+        _plasiyerKasa = _kasalar.where((k) =>
+            k.Plasiyerkasasi == true && k.Plasiyerid == kp.plasiyerid).firstOrNull
+            ?? _kasalar.where((k) => k.Id == defaultId).firstOrNull
+            ?? (_kasalar.length == 1 ? _kasalar.first : null);
+      } else {
+        _plasiyerKasa = await PlasiyerKasaHelper.getir(token, kp.plasiyerid,
+            mevcutKasalar: _kasalar, kilitli: true);
+      }
       if (_plasiyerKasa != null) {
         _kasaKilitli = true;
         if (!_isEdit && _seciliTip == 1)
@@ -350,8 +351,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
 
     if (_krediKartiMi && t.Bankahesapid != null) {
       try {
-        final list = await KredikartisozlesmeService()
-            .getAllByBankahesapidWithoutAuth(token, t.Bankahesapid!);
+        final list = await _svc.cardContracts(token, t.Bankahesapid!);
         if (mounted) {
           _sozlesmeler = list;
           _seciliSozlesme =
@@ -364,16 +364,25 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
   }
 
   Future<void> _fetchNewBelgeNo() async {
-    if (_seciliSeri == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token_final') ?? '';
-    try {
-      final no = await _svc.getNewTahsilatNo(token, _seciliSeri!, _seciliYil);
-      if (mounted)
-        setState(() {
-          _belgeNoCtrl.text = no;
-        });
-    } catch (_) {}
+    final series = _seciliSeri;
+    final year = _seciliYil;
+    final local = widget.queuedItem != null || _offline.useOfflineData;
+    var number = local
+        ? widget.editTahsilat?.Belgeno ?? _temporaryNumber
+        : '';
+    if (series != null && !local) {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('token_final') ?? '';
+      try {
+        number = await _svc.getNewTahsilatNo(token, series, year)
+            .timeout(const Duration(seconds: 6));
+      } catch (error) {
+        if (isDocumentConnectionError(error)) number = _temporaryNumber;
+      }
+    }
+    if (mounted && series == _seciliSeri && year == _seciliYil) {
+      setState(() => _belgeNoCtrl.text = number);
+    }
   }
 
   Future<void> _fetchSozlesmeler() async {
@@ -389,8 +398,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token_final') ?? '';
     try {
-      final list = await KredikartisozlesmeService()
-          .getAllByBankahesapidWithoutAuth(token, _seciliHesap!.Id!);
+      final list = await _svc.cardContracts(token, _seciliHesap!.Id!);
       if (!mounted) return;
       setState(() {
         _sozlesmeler = list;
@@ -410,7 +418,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
   }
 
   Future<void> _fetchKur(DateTime? date) async {
-    if (!_isDovizli || _seciliDoviz?.Id == null || date == null) return;
+    if (_offline.useOfflineData || !_isDovizli || _seciliDoviz?.Id == null || date == null) return;
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token_final') ?? '';
     try {
@@ -432,7 +440,16 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
     }
   }
 
+  bool get _saveLocally => widget.queuedItem != null ||
+      _offline.useOfflineData || _belgeNoCtrl.text.startsWith('GÇ-');
+
   Future<void> _save() async {
+    if (_saving) return;
+    final headerError = _sekmeHatasi(0);
+    if (headerError != null) {
+      UiFeedback.showError(context, headerError);
+      return;
+    }
     // Not: Form alanları sekmelere dağıldığı için Form.validate() görünmeyen
     // sekmedeki hatayı sessizce yutar. Bu yüzden zorunlu alanlar burada elle,
     // kullanıcıya görünür bir uyarıyla kontrol ediliyor.
@@ -468,16 +485,16 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
       UiFeedback.showError(context, 'Lütfen taksit sayısı seçiniz.');
       return;
     }
-    if (_tutarCtrl.text.trim().isEmpty) {
+    if (NumberFormatHelper.parse(_tutarCtrl.text) <= 0) {
       UiFeedback.showError(context, 'Tahsilat tutarı giriniz.');
       return;
     }
-    if (_isDovizli && _kurCtrl.text.trim().isEmpty) {
+    if (_isDovizli && NumberFormatHelper.parse(_kurCtrl.text) <= 0) {
       UiFeedback.showError(context, 'Döviz tipi TL olmadığından kur giriniz.');
       return;
     }
 
-    if (!_isEdit && widget.kaynakBelge != null) {
+    if (widget.kaynakBelge != null) {
       final girilenTutar = NumberFormatHelper.parse(_tutarCtrl.text);
       if (_bakiye != null && girilenTutar > _bakiye! + 0.01) {
         UiFeedback.showError(context,
@@ -494,7 +511,10 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
       }
     }
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _savedLabel = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
@@ -505,7 +525,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
       final dovizTutar = NumberFormatHelper.parse(_dovizTutarCtrl.text);
       final tutar = NumberFormatHelper.parse(_tutarCtrl.text);
 
-      if (_isEdit) {
+      if (widget.serverEdit != null) {
         final upd = TahsilatUpdateDto()
           ..id = widget.editTahsilat!.Id
           ..cariid = _seciliCari!.Id
@@ -526,26 +546,10 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
               ? null
               : _aciklamaCtrl.text.trim();
 
-        // ── Offline mod kontrolü ─────────────────────────────────────────
-        final manuelOfflineUpd = await OfflineService.instance.getOfflineMode();
-        final internetYokUpd = !OfflineService.instance.isOnline.value;
-        if (manuelOfflineUpd || internetYokUpd) {
-          await OfflineService.instance.enqueue('single_full', {
-            'endpoint': '/Tahsilat',
-            'method': 'PUT',
-            'body': upd.toJson(),
-          });
-          if (!mounted) return;
-          UiFeedback.showSuccess(
-            context,
-            internetYokUpd
-                ? "İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek"
-                : "Kayıt kuyruğa eklendi — online olunca gönderilecek",
-            autoPop: true,
-          );
+        if (_saveLocally) {
+          await _queue(upd.toJson(), update: true);
           return;
         }
-
         await _svc.update(token, upd);
       } else {
         final dto = TahsilatCreateDto()
@@ -560,50 +564,75 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
           ..belgeseri = _seciliSeri
           ..belgeyil = _seciliYil
           ..belgeno = _belgeNoCtrl.text.trim()
-          ..belgeserino = '${_seciliSeri ?? ''}$_seciliYil'
+          ..belgeserino = '${_seciliSeri ?? ''}$_seciliYil${_belgeNoCtrl.text.trim()}'
           ..tarih = tarih
           ..tip = _seciliTip
           ..tahsilattutari = tutar
           ..kur = _isDovizli ? kur : null
           ..doviztarih = _isDovizli ? dovizTarih : null
           ..doviztutar = _isDovizli ? dovizTutar : null
-          ..islembelgeid = widget.kaynakBelge?.belgeId
-          ..islembelgeturu = widget.kaynakBelge?.belgeturu
+          ..islembelgeid = widget.kaynakBelge?.belgeId ?? widget.editTahsilat?.Islembelgeid
+          ..islembelgeturu = widget.kaynakBelge?.belgeturu ?? widget.editTahsilat?.Islembelgeturu
           ..aciklama = _aciklamaCtrl.text.trim().isEmpty
               ? null
               : _aciklamaCtrl.text.trim();
 
-        // ── Offline mod kontrolü ─────────────────────────────────────────
-        final manuelOffline = await OfflineService.instance.getOfflineMode();
-        final internetYok = !OfflineService.instance.isOnline.value;
-        if (manuelOffline || internetYok) {
-          await OfflineService.instance.enqueue('single_full', {
-            'endpoint': '/Tahsilat',
-            'method': 'POST',
-            'body': dto.toJson(),
-          });
-          if (!mounted) return;
-          UiFeedback.showSuccess(
-            context,
-            internetYok
-                ? "İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek"
-                : "Kayıt kuyruğa eklendi — online olunca gönderilecek",
-            autoPop: true,
-          );
+        if (_saveLocally) {
+          await _queue(dto.toJson(), update: false);
           return;
         }
-
         await _svc.create(token, dto);
       }
 
       if (!mounted) return;
-      UiFeedback.showSuccess(
+      setState(() => _savedLabel = 'Kaydedildi');
+      await UiFeedback.showSuccess(
           context, _isEdit ? 'Tahsilat güncellendi.' : 'Tahsilat kaydedildi.',
           autoPop: true);
     } catch (e) {
       if (mounted) UiFeedback.showException(context, e);
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _queue(Map<String, dynamic> body, {required bool update}) async {
+    final existing = widget.editTahsilat;
+    await _svc.queueRecord(
+      update: update,
+      previous: widget.queuedItem,
+      body: body,
+      record: {
+        ...body,
+        if (update) ...{
+          'Kayityapankulid': existing!.Kayityapankulid,
+          'Belgeseri': existing.Belgeseri,
+          'Belgeyil': existing.Belgeyil,
+          'Belgeno': existing.Belgeno,
+          'Belgeserino': existing.Belgeserino,
+          'Islembelgeid': existing.Islembelgeid,
+          'Islembelgeturu': existing.Islembelgeturu,
+        } else ...{
+          'Belgeno': _belgeNoCtrl.text.startsWith('GÇ-')
+              ? _belgeNoCtrl.text
+              : _temporaryNumber,
+          'Belgeserino': _belgeNoCtrl.text.startsWith('GÇ-')
+              ? _belgeNoCtrl.text
+              : _temporaryNumber,
+        },
+        'Cari': {'Ad': _seciliCari?.Ad},
+        'Doviz': {'Birim': _seciliDoviz?.Birim},
+        'Kasa': {'Ad': _seciliKasa?.Ad},
+        'Bankahesap': {'Ad': _seciliHesap?.Ad},
+      },
+    );
+    if (mounted) {
+      setState(() => _savedLabel = 'Cihaza kaydedildi');
+      await UiFeedback.showSuccess(
+        context,
+        'Tahsilat cihaza kaydedildi. Bağlantı gelince gönderilecek.',
+        autoPop: true,
+      );
     }
   }
 
@@ -625,8 +654,9 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
     if (secilen != null && mounted) {
       setState(() => _seciliCari = secilen);
       if (widget.kaynakBelge == null) {
-        final pid = await CariPlasiyerHelper.getPlasiyerIdOrFirst(
-            secilen.Id, _plasiyerler);
+        final pid = _offline.useOfflineData
+            ? _seciliPlasiyer?.Id
+            : await CariPlasiyerHelper.getPlasiyerIdOrFirst(secilen.Id, _plasiyerler);
         final prid = await VarsayilanProjeHelper.pickFrom(_projeler);
         if (!mounted) return;
         setState(() {
@@ -647,9 +677,9 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
     switch (i) {
       case 0:
         if (_parseDate(_tarihCtrl.text) == null) return 'Lütfen tarih seçiniz.';
-        if (_seriler.isNotEmpty && _seciliSeri == null)
+        if (!_isEdit && !_saveLocally && _seciliSeri == null)
           return 'Lütfen belge serisi seçiniz.';
-        if (_seriler.isNotEmpty && _belgeNoCtrl.text.trim().isEmpty)
+        if (!_isEdit && !_saveLocally && _belgeNoCtrl.text.trim().isEmpty)
           return 'Belge numarası alınamadı, seriyi yeniden seçiniz.';
         return null;
       case 1:
@@ -915,7 +945,9 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
                 child: PermissionAction(
                     modules: [1025],
                     access: Access.write,
-                    child: ElevatedButton.icon(
+                    child: _saving
+                          ? ErpSaveStatus(done: _savedLabel != null, success: _savedLabel ?? 'Kaydedildi')
+                          : ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: _scheme.primary,
                         foregroundColor: _scheme.onPrimary,
@@ -923,13 +955,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
                             borderRadius: BorderRadius.circular(11)),
                         elevation: 0,
                       ),
-                      icon: _saving
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white))
-                          : Icon(
+                      icon: Icon(
                               _tabs.index == _tabs.length - 1
                                   ? (_isEdit
                                       ? Icons.save_rounded
@@ -937,9 +963,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
                                   : Icons.arrow_forward_rounded,
                               size: 18),
                       label: Text(
-                        _saving
-                            ? 'Kaydediliyor...'
-                            : (_tabs.index == _tabs.length - 1
+                        (_tabs.index == _tabs.length - 1
                                 ? (_isEdit ? 'Güncelle' : 'Kaydet')
                                 : 'Sonraki'),
                         style: const TextStyle(
@@ -947,7 +971,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
                             fontSize: 14,
                             fontWeight: FontWeight.w600),
                       ),
-                      onPressed: _saving ? null : _ileri,
+                      onPressed: _ileri,
                     )),
               ),
             ),
@@ -982,9 +1006,9 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
         DropdownButtonFormField<int>(
           initialValue: _seciliTip,
           isExpanded: true,
-          decoration: _dec('İşlem Tipi', readOnly: _isEdit),
+          decoration: _dec('İşlem Tipi', readOnly: widget.serverEdit != null),
           style: _style,
-          onChanged: _isEdit
+          onChanged: widget.serverEdit != null
               ? null
               : (v) {
                   if (v == null) return;
@@ -1072,7 +1096,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
         _fieldRow(
             'Tutar *', _buildTutarField(_tutarCtrl, 'Tutar', required: true)),
         if (_kaynakVar) _belgeBakiyeNotu(),
-        if (_seciliCari != null) ...[
+        if (_seciliCari != null && !_offline.useOfflineData) ...[
           const SizedBox(height: 10),
           _buildBakiyeKutusu(),
         ],
@@ -1097,8 +1121,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
   double? get _bakiyeDegisim {
     if (_seciliCari == null) return null;
     var d = -NumberFormatHelper.parse(_tutarCtrl.text);
-    if (_isEdit) {
-      final t = widget.editTahsilat!;
+    if (widget.serverEdit case final TahsilatDto t) {
       if (t.Cariid == _seciliCari!.Id) d += (t.Tahsilattutari ?? 0);
     }
     return d;
@@ -1527,7 +1550,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
               value: _seciliSeri,
               items: _seriler.map((s) => s.seri ?? '-').toList(),
               itemLabel: (v) => v,
-              enabled: !_isEdit,
+              enabled: widget.serverEdit == null,
               onSelected: (v) {
                 setState(() => _seciliSeri = v);
                 _fetchNewBelgeNo();
@@ -1541,7 +1564,7 @@ class _TahsilatEklePageState extends State<TahsilatEklePage>
               value: _seciliYil,
               items: List.generate(7, (i) => DateTime.now().year - i),
               itemLabel: (v) => '$v',
-              enabled: !_isEdit,
+              enabled: widget.serverEdit == null,
               onSelected: (v) {
                 setState(() => _seciliYil = v);
                 _fetchNewBelgeNo();

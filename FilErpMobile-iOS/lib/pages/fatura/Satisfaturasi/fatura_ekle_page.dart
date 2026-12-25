@@ -1,3 +1,10 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_page_style.dart' show ErpFormSection;
+import 'package:FilERP/widgets/erp_form_field.dart';
+import 'dart:async';
+
 import '../../../widgets/document_tracking_sheet.dart';
 import '../../../models/entities/stok/document_tracking.dart';
 import 'package:FilERP/widgets/erp_dialog_action.dart';
@@ -11,6 +18,7 @@ import '../../../widgets/erp_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../helpers/weighted_barcode_helper.dart';
 import '../../../helpers/lookups.dart';
 import '../../../helpers/ui_feedback.dart';
 import '../../../helpers/varsayilan_depo_helper.dart';
@@ -19,10 +27,6 @@ import '../../../helpers/kullanici_plasiyer_helper.dart';
 import '../../../helpers/varsayilan_proje_helper.dart';
 import '../../../helpers/stokhareket_couples.dart';
 import '../../../models/entities/referans/referans_dto.dart';
-import '../../../services/referans/referans_service.dart';
-import '../../../services/helper/doviz_service.dart';
-import '../../../services/proje/proje_service.dart';
-import '../../../services/plasiyer/plasiyer_service.dart';
 import '../../../models/entities/helper/doviz_dto.dart';
 import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/plasiyer/plasiyer_dto.dart';
@@ -36,26 +40,28 @@ import '../../../helpers/para_birimi_helper.dart';
 import '../../../helpers/fatura_hesap_helper.dart';
 import '../../../helpers/belge_turu_couples.dart';
 import '../../../widgets/fatura/fatura_genel_iskonto_sheet.dart';
-import '../../../services/cari/cari_service.dart';
 import '../../../models/entities/cari/cari_dto_lite.dart';
 import '../../../models/entities/cari/cariadres_dto.dart';
-import '../../../services/stok/stok_service.dart';
 import '../../../models/entities/stok/stok_list_dto.dart';
 import '../../../services/fatura/fatura_service.dart';
 import '../../../models/entities/yonetim/belge_seri_dto.dart';
-import '../../../services/yonetim/belgeseri_service.dart';
 import '../../../services/yonetim/kur_service.dart';
 import '../../../models/entities/stok/stok_dto.dart';
+import '../../../models/entities/olcubirimi/olcubr_dto.dart';
+import '../../../widgets/barcode_keyboard_field.dart';
 import '../../../widgets/quick_barcode_scan_sheet.dart';
 import '../../../widgets/barcode_scanner_sheet.dart';
 import '../../../services/offline/offline_service.dart';
+import '../../../services/depo/dat/dat_service.dart';
+import '../../../services/fatura/satis_fatura_offline_service.dart';
 import '../../finans/tahsilat/tahsilat_liste_page.dart';
 import '../../finans/tahsilat/tahsilat_ekle_page.dart';
-import '../../../services/yazici/bluetooth_print_service.dart';
-import '../../../services/yazici/yazici_sablon_service.dart';
+import '../../../helpers/satis_fatura_fis_helper.dart';
+import '../../../helpers/response.dart';
 
 class FaturaEklePage extends StatefulWidget {
   final String? faturaId;
+  final OfflineQueueItem? queueItem;
   final FaturaCreateDto? mevcutFatura;
   final List<FaturahareketDto>? mevcutKalemler;
   final List<StokListDto>?
@@ -64,6 +70,7 @@ class FaturaEklePage extends StatefulWidget {
   const FaturaEklePage({
     super.key,
     this.faturaId,
+    this.queueItem,
     this.mevcutFatura,
     this.mevcutKalemler,
     this.mevcutStoklar,
@@ -75,6 +82,7 @@ class FaturaEklePage extends StatefulWidget {
 
 class _FaturaEklePageState extends State<FaturaEklePage>
     with SingleTickerProviderStateMixin {
+  final _kaydetButonu = GlobalKey<ErpSaveButtonState>();
   late TabController _tabController;
   late TextEditingController _tarihCtrl;
   late TextEditingController _fiiliTarihCtrl;
@@ -126,11 +134,41 @@ class _FaturaEklePageState extends State<FaturaEklePage>
   // Bir kez offline'a düşülünce, bağlantı geri gelse bile bu belge için
   // offline akış sürdürülür — yarısı online yarısı kuyrukta kalmasın diye.
   bool _offlineDraft = false;
+  bool _queueEditLocked = false;
+  bool _savingOffline = false;
+  bool _saveOptionsOpen = false;
+  bool _printing = false;
+  double? _tamamlamaOncesiBakiye;
+  bool _tamamlandi = false;
+  final _offline = OfflineService.instance;
+  final _salesOffline = SatisFaturaOfflineService();
+  final _lookup = DatService();
+  late final String _temporaryNumber =
+      'Y-${DateTime.now().microsecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+
+  bool get _localMode => _offlineDraft || _offline.useOfflineData;
+
+  void _useLocalNumber() {
+    if (_isEditMode || _yeniFaturaId != null) return;
+    _offlineDraft = true;
+    if (fatura.belgeno?.startsWith('Y-') == true) return;
+    fatura.belgeno = _temporaryNumber;
+    belgeNoController.text = _temporaryNumber;
+  }
+
+  bool _blockOfflineServerEdit() {
+    if (!_offline.useOfflineData || (!_isEditMode && _yeniFaturaId == null)) {
+      return false;
+    }
+    UiFeedback.showWarning(
+        context, 'Sunucudaki faturayı değiştirmek için bağlantı gerekli.');
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 3, vsync: this, animationDuration: ErpMotion.tabDuration);
 
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) setState(() {});
@@ -140,7 +178,26 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     yilListesi = List.generate(5, (i) => now.year - i);
 
     // Düzenleme modu: mevcut fatura verilerini yükle
-    if (_isEditMode && widget.mevcutFatura != null) {
+    final local = widget.queueItem;
+    if (local != null) {
+      _queueEditLocked = _offline.startDocumentEdit(
+          SatisFaturaOfflineService.queueType, local.localId);
+      _offlineDraft = true;
+      fatura = FaturaCreateDto.fromDraftJson(
+          Map<String, dynamic>.from(local.payload['header'] as Map));
+      kalemler = [
+        for (final raw in local.payload['kalemler'] as List)
+          _readDraftLine(Map<String, dynamic>.from(raw as Map)),
+      ];
+      if (local.payload['cari'] case final Map<String, dynamic> cari) {
+        seciliCari = CariDtoLite.fromJson(cari);
+      }
+      _cariTR = local.payload['cariTR'] != false;
+      seciliYil = fatura.belgeyil ?? now.year;
+      seciliSeri = fatura.belgeseri;
+      genelIskontoOrani = fatura.geneliskontooran ?? 0;
+      genelIskontoTutari = fatura.geneliskontotutar ?? 0;
+    } else if (_isEditMode && widget.mevcutFatura != null) {
       fatura = widget.mevcutFatura!;
       kalemler = widget.mevcutKalemler ?? [];
       seciliYil = fatura.belgeyil ?? now.year;
@@ -165,8 +222,8 @@ class _FaturaEklePageState extends State<FaturaEklePage>
 
     final nowStr =
         "${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')}.${now.year}";
-    belgeNoController =
-        TextEditingController(text: fatura.belgeno ?? "000000001");
+    belgeNoController = TextEditingController(text: fatura.belgeno ?? '');
+    if (_offlineDraft || _offline.useOfflineData) _useLocalNumber();
     _tarihCtrl = TextEditingController(
         text: fatura.tarih != null ? _formatDate(fatura.tarih!) : nowStr);
     _fiiliTarihCtrl = TextEditingController(
@@ -198,10 +255,15 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         20, (i) => TextEditingController(text: _getAciklamaField(i + 1) ?? ''));
 
     _loadLookups();
+    if (widget.faturaId != null) {
+      unawaited(_restoreKoliAdetleri());
+    }
   }
 
   @override
   void dispose() {
+    if (_queueEditLocked) _offline.endDocumentEdit(widget.queueItem!.localId);
+    _kalemScroll.dispose();
     _tarihCtrl.dispose();
     _fiiliTarihCtrl.dispose();
     _teslimTarihCtrl.dispose();
@@ -217,20 +279,42 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     super.dispose();
   }
 
+  Future<void> _restoreKoliAdetleri() async {
+    final adetler = await SatisFaturaFisHelper.koliAdetleri(widget.faturaId);
+    if (!mounted) return;
+    SatisFaturaFisHelper.eskiKoliAdetleriniTamamla(kalemler, adetler);
+  }
+
   Future<void> _loadLookups() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString("token_final") ?? "";
-    dovizler = await DovizService().getDovizler(token);
-    projeler = (await ProjeService().getProjeList(token))
-        .where((p) => p.tur == 3)
-        .toList()
+    final offline = _offline.useOfflineData;
+    Future<List<T>> attempt<T>(Future<List<T>> Function() load) async {
+      try {
+        return await load();
+      } catch (_) {
+        return <T>[];
+      }
+    }
+
+    final (doviz, proje, plasiyer, stok, cari, seri, referans) = await (
+      attempt(() => _salesOffline.currencies(token, offline: offline)),
+      attempt(() => _lookup.getProjects(token, offline: offline)),
+      attempt(() => _lookup.getSalespeople(token, offline: offline)),
+      attempt(() => _lookup.getStocks(token, offline: offline)),
+      attempt(() => _salesOffline.customers(token, offline: offline)),
+      attempt(() => _salesOffline.series(token, offline: offline)),
+      attempt(() => _lookup.getReferences(token, offline: offline)),
+    ).wait;
+    if (!mounted) return;
+    dovizler = doviz;
+    projeler = proje.where((p) => p.tur == 3).toList()
       ..sort((a, b) => (a.kod ?? '').compareTo(b.kod ?? ''));
-    plasiyerler = await PlasiyerService().getPlasiyerler(token);
-    stoklar = widget.mevcutStoklar ?? await StokService().getStokList(token);
-    cariler = await CariService().getCariler(token);
-    belgeSeriListesi =
-        await BelgeSeriService().getAll(token, BelgeTuruCouples.satisFaturasi);
-    referanslar = (await ReferansService().getAll(token))
+    plasiyerler = plasiyer;
+    stoklar = widget.mevcutStoklar ?? stok;
+    cariler = cari;
+    belgeSeriListesi = seri;
+    referanslar = referans
       ..sort((a, b) => (a.Kod ?? '').compareTo(b.Kod ?? ''));
     if (referanslar.isNotEmpty) fatura.referansid ??= referanslar.first.Id;
 
@@ -240,13 +324,18 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     _kp = await KullaniciPlasiyerHelper.getir();
     if (_kp.kilitli) {
       fatura.plasiyerid ??= _kp.plasiyerid;
-      _plasiyerDepoId =
-          await PlasiyerDepoHelper.getId(token, _kp.plasiyerid, kilitli: true);
+      _plasiyerDepoId = await VarsayilanDepoHelper.getSecilenId();
+      if (_plasiyerDepoId == null && !_offline.useOfflineData) {
+        _plasiyerDepoId = await PlasiyerDepoHelper.getId(token, _kp.plasiyerid,
+            kilitli: true);
+      }
     } else if (plasiyerler.isNotEmpty) {
       fatura.plasiyerid ??= plasiyerler.first.Id;
     }
 
-    if (belgeSeriListesi.isNotEmpty && !_isEditMode) {
+    if (belgeSeriListesi.isNotEmpty &&
+        !_isEditMode &&
+        widget.queueItem == null) {
       seciliSeri = belgeSeriListesi.first.seri;
       fatura.belgeseri = seciliSeri;
       fatura.ebelgetip = belgeSeriListesi.first.ebelgetip ?? 0;
@@ -262,19 +351,20 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     }
 
     fatura.belgetipi ??= LookupHelper.faturaBelgeTipleri.first.id;
+    if (!yilListesi.contains(seciliYil)) yilListesi.add(seciliYil);
 
     // Yeni fatura modunda belge no çek, düzenleme modunda mevcut no korunur
     if (!_isEditMode) await _fetchYeniFaturaNo(token);
 
     // Düzenleme modunda cari listeden seçili cariyi bul ve göster
-    if (_isEditMode && fatura.cariid != null) {
+    if ((_isEditMode || widget.queueItem != null) && fatura.cariid != null) {
       try {
         seciliCari = cariler.firstWhere((c) => c.Id == fatura.cariid);
       } catch (_) {}
     }
 
     // Düzenleme modunda döviz TL dışındaysa ve kur yoksa çek
-    if (_isEditMode && fatura.dovizid != null) {
+    if (_isEditMode && !_offline.useOfflineData && fatura.dovizid != null) {
       final tlId = dovizler.isNotEmpty ? dovizler.first.Id : 1;
       if (fatura.dovizid != tlId && (fatura.kur == null || fatura.kur == 0)) {
         await _fetchKurByDoviz(fatura.dovizid!);
@@ -286,22 +376,45 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       }
     }
 
+    if (!mounted) return;
+    if (widget.queueItem != null) _recalcFaturaToplam();
     setState(() {});
   }
 
+  FaturahareketDto _readDraftLine(Map<String, dynamic> json) {
+    final kalem = FaturahareketDto.fromJson({
+      for (final entry in json.entries)
+        '${entry.key[0].toUpperCase()}${entry.key.substring(1)}': entry.value,
+    });
+    kalem.paketadedi ??= (json['barkodAdedi'] as num?)?.toInt();
+    if (kalem.kdvorani != null) kalem.kdvorani = kalem.kdvorani! * 100;
+    return kalem;
+  }
+
   Future<void> _fetchYeniFaturaNo([String? tokenOverride]) async {
-    if (seciliSeri == null) return;
+    if (!mounted || _offlineDraft) return;
+    final seri = seciliSeri;
+    if (_offline.useOfflineData || seri == null || seri.isEmpty) {
+      setState(_useLocalNumber);
+      return;
+    }
+    final yil = seciliYil;
     final prefs = await SharedPreferences.getInstance();
     final token = tokenOverride ?? prefs.getString("token_final") ?? "";
     try {
-      final no =
-          await FaturaService().getNewFaturaNo(token, seciliSeri!, seciliYil);
+      final no = await FaturaService()
+          .getNewFaturaNo(token, seri, yil)
+          .timeout(const Duration(seconds: 8));
+      if (!mounted || seciliSeri != seri || seciliYil != yil || _offlineDraft)
+        return;
       setState(() {
         fatura.belgeno = no;
         belgeNoController.text = no;
       });
-    } catch (e) {
-      debugPrint("BelgeNo alınamadı: $e");
+    } catch (_) {
+      if (mounted && seciliSeri == seri && seciliYil == yil) {
+        setState(_useLocalNumber);
+      }
     }
   }
 
@@ -309,11 +422,14 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      final cariFull = await CariService().getCariFullById(token, cariId);
-      final vg = cariFull.Vadegunu ?? 0;
+      final cariFull = await _salesOffline.customer(token, cariId,
+          offline: _offline.useOfflineData);
+      final secilenCari = seciliCari;
+      if (!mounted || secilenCari?.Id != cariId) return;
+      final vg = cariFull?.Vadegunu ?? secilenCari?.Vadegunu ?? 0;
       debugPrint("CariFull Vadegunu: $vg");
       final varsayilanProjeId = await VarsayilanProjeHelper.pickFrom(projeler);
-      if (!mounted) return;
+      if (!mounted || seciliCari?.Id != cariId) return;
       setState(() {
         fatura.vadegunu = vg;
         _vadegununCtrl.text = vg.toString();
@@ -322,18 +438,22 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         // 1 - Plasiyer: cari kartındaki, yoksa listedeki ilk plasiyer
         fatura.plasiyerid = _kp.kilitli
             ? (fatura.plasiyerid ?? _kp.plasiyerid)
-            : (cariFull.Plasiyerid ??
+            : (cariFull?.Plasiyerid ??
                 plasiyerler.where((p) => p.Id != null).firstOrNull?.Id);
         // Proje: varsayılan proje
         if (varsayilanProjeId != null) fatura.projeid = varsayilanProjeId;
 
         // 2 - Döviz: CariFull'de dolu ise otomatik seç
-        if (cariFull.Dovizid != null) {
-          fatura.dovizid = cariFull.Dovizid;
+        if (cariFull?.Dovizid != null) {
+          if (_offline.useOfflineData && fatura.dovizid != cariFull!.Dovizid) {
+            fatura.kur = null;
+            _kurCtrl.clear();
+          }
+          fatura.dovizid = cariFull?.Dovizid;
         }
 
         // 3 - Ülke kontrolü: full DTO'dan (lite'da Ulkeid gelmeyebilir)
-        final trCari = cariFull.Ulkeid == null || cariFull.Ulkeid == 1;
+        final trCari = (cariFull?.Ulkeid ?? secilenCari?.Ulkeid ?? 1) == 1;
         _cariTR = trCari;
         if (trCari) {
           fatura.belgetipi = 1; // Açık
@@ -348,14 +468,15 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       });
 
       // Döviz TL dışındaysa kur çek
-      if (cariFull.Dovizid != null) {
-        await _fetchKurByDoviz(cariFull.Dovizid!);
+      if (!_offline.useOfflineData && cariFull?.Dovizid != null) {
+        await _fetchKurByDoviz(cariFull!.Dovizid!);
       }
 
       // 3 - Cari adres: listeyi çek, ilkini teslim adresi olarak seç
       try {
-        final adresler = await CariService().getCariAdres(token, cariId);
-        if (adresler.isNotEmpty && mounted) {
+        final adresler = await _salesOffline.addresses(token, cariId,
+            offline: _offline.useOfflineData);
+        if (adresler.isNotEmpty && mounted && seciliCari?.Id == cariId) {
           setState(() {
             cariAdresler = adresler;
             // Otomatik adres seçimi yok — kullanıcı isterse dropdown'dan seçer
@@ -396,6 +517,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       });
       return;
     }
+    if (_offline.useOfflineData) return;
     final tarih = fatura.doviztarih ?? fatura.tarih ?? DateTime.now();
     setState(() {
       fatura.doviztarih = tarih;
@@ -473,6 +595,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
 
   // --- AKSİYON METODLARI ---
   void _editKalem(int i) async {
+    if (_blockOfflineServerEdit()) return;
     final res = await showFaturaKalemForm(context,
         kalem: kalemler[i],
         kdvDahil: fatura.kdvdahil ?? true,
@@ -480,9 +603,13 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         kur: fatura.kur,
         stoklar: stoklar,
         cariTR: _cariTR,
-        bakiyeUyar: true);
-    if (res == null) return;
+        bakiyeUyar: !_offline.useOfflineData,
+        cacheForSales: true);
+    if (res == null || !mounted || _blockOfflineServerEdit()) return;
 
+    final oncekiKalem = kalemler[i];
+    res.paketadedi =
+        res.stokid == oncekiKalem.stokid ? oncekiKalem.paketadedi : 0;
     // Teslim tarihi faturadan al
     res.teslimtarihi ??= fatura.teslimtarihi;
     // Döviz alanlarını doldur
@@ -494,7 +621,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     });
 
     // Sadece id varsa API'ye gönder — id yoksa kalem DB'de var ama response'dan alınamadı
-    if (res.id != null) {
+    if (!_offlineDraft && res.id != null) {
       try {
         final prefs = await SharedPreferences.getInstance();
         final token = prefs.getString("token_final") ?? "";
@@ -514,6 +641,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
   }
 
   void _removeKalem(int i) {
+    if (_blockOfflineServerEdit()) return;
     setState(() {
       kalemler.removeAt(i);
       _recalcFaturaToplam();
@@ -589,10 +717,11 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         "${fatura.belgeseri ?? ''}${fatura.belgeyil ?? ''}${fatura.belgeno ?? ''}";
   }
 
-  Future<void> _saveFatura({bool pop = true}) async {
+  Future<bool> _saveFatura({bool pop = true}) async {
     _prepareFaturaFields();
-    _showMiniLoading(
-        _isEditMode ? "Fatura güncelleniyor..." : "Fatura güncelleniyor...");
+    final progress = ErpSaveProgress(context,
+        button: _kaydetButonu,
+        label: _isEditMode ? 'Fatura güncelleniyor...' : 'Fatura kaydediliyor...');
 
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -642,16 +771,28 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         ..doviztoplam = _dovizToplam
         ..aciklama = fatura.aciklama;
       await svc.updateSingle(token, updateDto);
+      final koli = <int, int>{};
+      for (final k in kalemler) {
+        final id = k.stokid;
+        final adet = k.paketadedi;
+        if (id != null && adet != null) {
+          koli.update(id, (toplam) => toplam + adet, ifAbsent: () => adet);
+        }
+      }
+      await SatisFaturaFisHelper.koliAdetleriniKaydet(faturaId, koli);
 
-      if (!mounted) return;
-      Navigator.of(context).pop(); // loading kapat
+      if (!mounted) return false;
+      await progress.finish(finalSave: pop);
+      if (!mounted) return false;
       await _showResultDialog(success: true, faturaId: faturaId);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (pop) Navigator.of(context).pop(faturaId);
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop();
+      if (!mounted) return false;
+      progress.close();
       await _showResultDialog(success: false, errorMessage: e.toString());
+      return false;
     }
   }
 
@@ -660,7 +801,10 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text(_isEditMode ? "Fatura Düzenle" : "Fatura Ekle",
+        title: Text(
+            _isEditMode || widget.queueItem != null
+                ? "Fatura Düzenle"
+                : "Fatura Ekle",
             style: TextStyle(
                 color: _modern ? Colors.white : _scheme.onSurface,
                 fontSize: _modern ? 18 : 20,
@@ -674,79 +818,18 @@ class _FaturaEklePageState extends State<FaturaEklePage>
             icon: const Icon(Icons.print_rounded, size: 20),
             tooltip: "Faturayı Yazdır",
             onPressed: () {
-              final faturaId = _isEditMode ? widget.faturaId : _yeniFaturaId;
-              if (faturaId == null) {
-                UiFeedback.showWarning(context, "Önce faturayı kaydedin.");
-                return;
-              }
               if (kalemler.isEmpty) {
                 UiFeedback.showWarning(context, "Yazdırılacak kalem yok.");
                 return;
               }
-              _yazdirFatura(faturaId);
+              _yazdirFatura();
             },
           ),
         ],
       ),
       body: Column(
         children: [
-          // TabBar
-          if (_modern)
-            InvoiceEntryHeader(
-                controller: _tabController, lines: kalemler.length)
-          else
-            Container(
-              color: _scheme.surface,
-              child: TabBar(
-                controller: _tabController,
-                indicatorSize: TabBarIndicatorSize.tab,
-                dividerColor: Colors.transparent,
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-                indicator: BoxDecoration(
-                    color: accentColor.withValues(alpha: .08),
-                    borderRadius: BorderRadius.circular(14)),
-                labelColor: accentColor,
-                unselectedLabelColor: _scheme.onSurfaceVariant,
-                indicatorColor: accentColor,
-                indicatorWeight: 3,
-                labelStyle:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                unselectedLabelStyle: const TextStyle(
-                    fontWeight: FontWeight.normal, fontSize: 12),
-                tabs: [
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.info_outline,
-                        size: 16,
-                        color: _tabController.index == 0
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Üst Bilgiler",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.list_alt,
-                        size: 16,
-                        color: _tabController.index == 1
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Kalemler",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                  Tab(
-                    height: 48,
-                    icon: Icon(Icons.calculate_outlined,
-                        size: 16,
-                        color: _tabController.index == 2
-                            ? accentColor
-                            : _scheme.onSurfaceVariant),
-                    text: "Özet",
-                    iconMargin: const EdgeInsets.only(bottom: 1),
-                  ),
-                ],
-              ),
-            ),
+          InvoiceEntryHeader(controller: _tabController, lines: kalemler.length),
           Expanded(
               child: TabBarView(controller: _tabController, children: [
             _ustBilgilerTab(),
@@ -822,32 +905,35 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                     )),
                 const SizedBox(width: 8),
                 Expanded(
-                    flex: 3,
+                    flex: 4,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _inputLabel("Belge No"),
+                        _inputLabel(_offlineDraft ? "Geçici No" : "Belge No"),
                         SizedBox(
-                            height: 45,
-                            child: TextFormField(
+                            height: 48,
+                            child: BelgeNoAlani(
                               controller: belgeNoController,
+                              child: TextFormField(
+                              controller: belgeNoController,
+                              readOnly: _offlineDraft,
                               inputFormatters: [
                                 LengthLimitingTextInputFormatter(9)
                               ],
-                              onChanged: (v) => fatura.belgeno = v,
+                              onChanged: (v) => fatura.belgeno = belgeNoTamamla(v),
                               style: const TextStyle(fontSize: 13),
                               decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 12),
+                                    horizontal: 7, vertical: 14),
                                 border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
+                                    borderRadius: BorderRadius.circular(13)),
                                 enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(13),
                                     borderSide: BorderSide(
                                         color: _scheme.outlineVariant)),
                               ),
-                            )),
+                            ))),
                       ],
                     )),
               ],
@@ -1011,71 +1097,27 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                                   style: const TextStyle(fontSize: 13))))
                           .toList(),
                       onChanged: (v) {
-                        setState(() => fatura.dovizid = v);
+                        setState(() {
+                          if (_offline.useOfflineData && fatura.dovizid != v) {
+                            fatura.kur = null;
+                            _kurCtrl.clear();
+                          }
+                          fatura.dovizid = v;
+                        });
                         if (v != null) _fetchKurByDoviz(v);
                       },
                     )),
                 const SizedBox(width: 12),
                 Expanded(
                     flex: 1,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _inputLabel("KDV"),
-                        GestureDetector(
-                          onTap: () => setState(() {
-                            fatura.kdvdahil = !(fatura.kdvdahil ?? true);
-                            _recalcAllKalemler();
-                          }),
-                          child: Container(
-                            height: 45,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: (fatura.kdvdahil ?? true)
-                                  ? Colors.green.shade50
-                                  : Colors.orange.shade50,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                  color: (fatura.kdvdahil ?? true)
-                                      ? Colors.green.shade300
-                                      : Colors.orange.shade300),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                    child: Text(
-                                  (fatura.kdvdahil ?? true) ? "Dahil" : "Hariç",
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: (fatura.kdvdahil ?? true)
-                                          ? Colors.green.shade700
-                                          : Colors.orange.shade700),
-                                )),
-                                SizedBox(
-                                    width: 38,
-                                    height: 32,
-                                    child: FittedBox(
-                                      child: Switch(
-                                        value: fatura.kdvdahil ?? true,
-                                        activeColor: Colors.green.shade600,
-                                        inactiveThumbColor:
-                                            Colors.orange.shade600,
-                                        inactiveTrackColor:
-                                            Colors.orange.shade200,
-                                        onChanged: (v) => setState(() {
-                                          fatura.kdvdahil = v;
-                                          _recalcAllKalemler();
-                                        }),
-                                      ),
-                                    )),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    )),
+                    child: ErpVatSwitch(
+                included: fatura.kdvdahil ?? true,
+                compact: true,
+                onChanged: (v) => setState(() {
+                  fatura.kdvdahil = v;
+                  _recalcAllKalemler();
+                }),
+              )),
               ],
             ),
             const SizedBox(height: 10),
@@ -1283,12 +1325,12 @@ class _FaturaEklePageState extends State<FaturaEklePage>
             );
             if (d != null) onPicked(d);
           },
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(13),
           child: Container(
             height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(13),
               border: Border.all(color: _scheme.outlineVariant),
               color: (_modern || _scheme.brightness == Brightness.dark)
                   ? _scheme.surfaceContainerLow
@@ -1316,6 +1358,10 @@ class _FaturaEklePageState extends State<FaturaEklePage>
   }
 
   Future<void> _cariSec() async {
+    if (_offline.useOfflineData && cariler.isEmpty) {
+      UiFeedback.showWarning(context, 'Cari listesi cihazda kayıtlı değil.');
+      return;
+    }
     final secilen = await showErpSelector<CariDtoLite>(
       context: context,
       title: "Cari Rehberi",
@@ -1323,108 +1369,25 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       items: cariler,
       itemText: (c) => "${c.Kod} - ${c.Ad}",
     );
-    if (secilen == null) return;
+    if (secilen == null || !mounted) return;
     setState(() {
+      if (fatura.cariid != secilen.Id) {
+        fatura.cariadresid = null;
+        cariAdresler = [];
+      }
       seciliCari = secilen;
       fatura.cariid = secilen.Id;
       _cariAdresManuelSecildi = false;
       // Belge tipi ve _cariTR → tam cariden güncellenir (_loadCariVadegunu içinde)
     });
-    _loadCariVadegunu(secilen.Id!);
+    if (secilen.Id != null) {
+      _loadCariVadegunu(secilen.Id!);
+      if (!_offline.useOfflineData) unawaited(_faturaBakiye(secilen.Id));
+    }
   }
 
-  Widget _buildCariSelector() {
-    if (_modern)
-      return InvoiceCustomerSelector(
-          name: seciliCari?.Ad, code: seciliCari?.Kod, onTap: _cariSec);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: _scheme.surface,
-        borderRadius:
-            BorderRadius.circular(ErpDesignStyle.modern(context) ? 18 : 12),
-        border: Border.all(
-          color: seciliCari != null
-              ? primaryColor.withValues(alpha: 0.25)
-              : _scheme.outlineVariant,
-        ),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withValues(alpha: 0.04),
-              blurRadius: 8,
-              offset: const Offset(0, 3)),
-        ],
-      ),
-      child: Row(
-        children: [
-          // Kompakt "Cari Seç" butonu
-          OutlinedButton.icon(
-            onPressed: _cariSec,
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              side: BorderSide(color: primaryColor, width: 1.5),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            icon: Icon(Icons.business_rounded, size: 15, color: primaryColor),
-            label: Text("Cari Seç",
-                style: TextStyle(
-                    fontSize: 12,
-                    color: primaryColor,
-                    fontWeight: FontWeight.w700)),
-          ),
-          const SizedBox(width: 12),
-          // Seçili cari bilgisi
-          Expanded(
-            child: seciliCari != null
-                ? GestureDetector(
-                    onTap: _cariSec,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          seciliCari!.Kod ?? '',
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: _scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.4),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          seciliCari!.Ad ?? '',
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: primaryColor,
-                              fontWeight: FontWeight.w800),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 2,
-                        ),
-                      ],
-                    ),
-                  )
-                : GestureDetector(
-                    onTap: _cariSec,
-                    child: Text(
-                      "Cari seçilmedi",
-                      style: TextStyle(
-                          color: _scheme.onSurfaceVariant,
-                          fontSize: 13,
-                          fontStyle: FontStyle.italic),
-                    ),
-                  ),
-          ),
-          if (seciliCari != null)
-            Icon(Icons.check_circle_rounded,
-                size: 18, color: Colors.green.shade500),
-        ],
-      ),
-    );
-  }
+  Widget _buildCariSelector() => InvoiceCustomerSelector(
+      name: seciliCari?.Ad, code: seciliCari?.Kod, onTap: _cariSec);
 
 // KALEMLER TABI
   Widget _kalemlerTab() {
@@ -1446,6 +1409,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     }
 
     return ListView.separated(
+      controller: _kalemScroll,
       padding: const EdgeInsets.all(16),
       itemCount: kalemler.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -1473,7 +1437,10 @@ class _FaturaEklePageState extends State<FaturaEklePage>
           iskontoText = ' (İsk: ${iskontolar.join(' + ')})';
         }
 
-        return Container(
+        return ErpAddedRow(
+            key: ObjectKey(k),
+            play: () => _yeniGirdi(k),
+            child: Container(
           decoration: BoxDecoration(
             color: _scheme.surface,
             borderRadius:
@@ -1634,7 +1601,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
               ],
             ),
           ),
-        );
+        ));
       },
     );
   }
@@ -1996,8 +1963,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(
-                      "${NumberFormatHelper.format(_d(ozetGenelToplam))} $sembol",
+                    ErpTotal(_d(ozetGenelToplam), (v) => '${NumberFormatHelper.format(v)} $sembol',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 24,
@@ -2005,8 +1971,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                       ),
                     ),
                     if (isDoviz)
-                      Text(
-                        "${NumberFormatHelper.format(ozetGenelToplam)} ₺",
+                      ErpTotal(ozetGenelToplam, (v) => '${NumberFormatHelper.format(v)} ₺',
                         style: const TextStyle(
                             color: Colors.white60,
                             fontSize: 13,
@@ -2059,18 +2024,22 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     final hasGenelIskonto =
         (genelIskontoOrani ?? 0) > 0 || (genelIskontoTutari ?? 0) > 0;
     return Container(
-      color: _scheme.surface,
+      decoration: BoxDecoration(
+        color: _scheme.surface,
+        border: Border(top: BorderSide(color: _scheme.outlineVariant)),
+      ),
       child: SafeArea(
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-            child: _tabController.index == 2
+            child: _tabController.index == 2 ||
+                    (_localMode && _tabController.index == 0)
                 ? _buildButtonRow(hasGenelIskonto)
                 : ErpEntryActions(
                     onAdd: _addKalem,
-                    onBarcode: _addHizliBarkodKalemler,
+                    onQuickBarcode: _addHizliBarkodKalemler,
                     onCamera: () => _addDirekBarkodKalem(camera: true),
-                    onManual: () => _addDirekBarkodKalem(camera: false),
+                    onEnterBarcode: () => _addDirekBarkodKalem(camera: false),
                   ),
           )),
     );
@@ -2094,7 +2063,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
               backgroundColor:
                   hasGenelIskonto ? _scheme.primaryContainer : _scheme.surface,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(15)),
             ),
             child: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -2138,26 +2107,75 @@ class _FaturaEklePageState extends State<FaturaEklePage>
           child: PermissionAction(
               modules: [301],
               access: Access.write,
-              child: ElevatedButton(
+              child: ErpSaveButton(key: _kaydetButonu, radius: 15,
+                          child: ErpPress(child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _scheme.primary,
                   foregroundColor: _scheme.onPrimary,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  elevation: 2,
+                      borderRadius: BorderRadius.circular(15)),
+                  elevation: 0,
                 ),
                 onPressed: _showKaydetDialog,
                 child: const Text("Kaydet",
                     style:
                         TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              )),
+              )))),
         ),
       ],
     );
   }
 
   Future<void> _showKaydetDialog() async {
+    if (_blockOfflineServerEdit()) return;
+    if (_saveOptionsOpen || _savingOffline || _printing) return;
+    _saveOptionsOpen = true;
+    try {
+      if (_localMode) {
+        setState(_useLocalNumber);
+        await _showYerelKaydetDialog();
+      } else {
+        await _showSunucuKaydetDialog();
+      }
+    } finally {
+      _saveOptionsOpen = false;
+    }
+  }
+
+  Future<void> _showYerelKaydetDialog() async {
+    while (mounted) {
+      final secim = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Faturayı Kaydet'),
+          actions: [
+            ErpDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('İptal'),
+            ),
+            if (kalemler.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(ctx, 'yazdir'),
+                icon: const Icon(Icons.print_outlined),
+                label: const Text('Yazdır'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'kaydet'),
+              child: const Text('Kaydet'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || secim == null) return;
+      if (secim == 'kaydet' || await _yazdirFatura(kaydetSecenegi: true)) {
+        if (mounted) await _kaydetOfflineFull();
+        return;
+      }
+    }
+  }
+
+  Future<void> _showSunucuKaydetDialog() async {
     // Validasyon önce
     if (seciliCari == null) {
       UiFeedback.showWarning(context, "Lütfen cari seçiniz!");
@@ -2172,14 +2190,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       return;
     }
 
-    // Offline taslak: header ve kalemler henüz sunucuya hiç gönderilmedi —
-    // DAT'taki gibi tek seferde tüm belgeyi kuyruğa al, tamamla/taslak ayrımı yok.
-    if (_offlineDraft) {
-      await _kaydetOfflineFull();
-      return;
-    }
-
-    await showDialog(
+    final secim = await showDialog<String>(
       context: context,
       builder: (ctx) => Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -2222,10 +2233,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                       label: const Text("Belgeyi Tamamla",
                           style: TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 15)),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _saveFaturaTamamla();
-                      },
+                      onPressed: () => Navigator.pop(ctx, 'tamamla'),
                     )),
               ),
               const SizedBox(height: 10),
@@ -2235,25 +2243,27 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                 child: PermissionAction(
                     modules: [301],
                     access: Access.write,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _scheme.onSurfaceVariant,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _scheme.tertiary,
+                        foregroundColor: _scheme.onTertiary,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
-                        side: BorderSide(color: _scheme.outlineVariant),
                       ),
                       icon: const Icon(Icons.save_outlined),
                       label: const Text("Taslak Kaydet",
                           style: TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 15)),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _saveFatura();
-                      },
+                      onPressed: () => Navigator.pop(ctx, 'taslak'),
                     )),
               ),
               const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(ctx, 'yazdir'),
+                icon: const Icon(Icons.print_outlined),
+                label: const Text('Yazdır'),
+              ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
                 child: Text("İptal",
@@ -2264,27 +2274,46 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         ),
       ),
     );
+    if (!mounted) return;
+    switch (secim) {
+      case 'tamamla':
+        await _saveFaturaTamamla();
+      case 'taslak':
+        await _saveFatura();
+      case 'yazdir':
+        await _yazdirFatura();
+        if (mounted) await _showSunucuKaydetDialog();
+    }
   }
 
   Future<void> _saveFaturaTamamla() async {
     // pop: false — liste sayfasına ancak belge durumu da "tamamlandı" olarak
     // güncellendikten SONRA döneceğiz, aksi halde liste taslak durumuyla
     // yenilenip kullanıcı "tamamlandı" belgeyi taslak olarak görüyordu.
-    await _saveFatura(pop: false);
-    if (!mounted) return;
+    if (!await _saveFatura(pop: false) || !mounted) return;
     // _saveFatura başarılıysa faturaId ile belgeyi tamamla
     final faturaId = _isEditMode ? widget.faturaId! : _yeniFaturaId;
     if (faturaId == null) return;
+    final progress = ErpSaveProgress(context,
+        label: 'Belge tamamlanıyor...',
+        success: 'Tamamlandı',
+        button: _kaydetButonu);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
+      _tamamlamaOncesiBakiye = await _faturaBakiye(fatura.cariid);
+      if (!mounted) return;
       await FaturaService().belgeDurumGuncelle(token, faturaId, 1);
+      _tamamlandi = true;
+      if (!mounted) return;
+      await progress.finish(finalSave: true);
       if (!mounted) return;
       await _tamamlandiSonrasiSor(faturaId);
       if (!mounted) return;
       Navigator.of(context).pop(faturaId);
     } catch (e) {
       if (!mounted) return;
+      progress.close();
       UiFeedback.showException(context, e);
     }
   }
@@ -2299,7 +2328,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     if (secim == 'tahsilat') {
       await _tahsilataGit(faturaId);
     } else if (secim == 'yazdir') {
-      await _yazdirFatura(faturaId);
+      await _yazdirFatura();
     }
   }
 
@@ -2323,86 +2352,133 @@ class _FaturaEklePageState extends State<FaturaEklePage>
             builder: (_) => TahsilatListePage(kaynakBelge: kaynak)));
   }
 
-  Future<void> _yazdirFatura(String faturaId) async {
-    try {
-      final svc = BluetoothPrintService.instance;
-      var connected = await svc.isConnected;
-      if (!connected) {
-        final mac = await svc.getSavedMac();
-        if (mac == null) {
-          if (mounted) {
-            UiFeedback.showError(context,
-                "Kayıtlı yazıcı yok. Ayarlar > Yazıcı Ayarları'ndan bir yazıcı seçin.");
-          }
-          return;
-        }
-        connected = await svc.connect(mac);
-        if (!connected) {
-          if (mounted) UiFeedback.showError(context, "Yazıcıya bağlanılamadı.");
-          return;
-        }
-      }
+  Future<double?> _faturaBakiye(int? cariId,
+      {String? tamamlananBelgeId}) async {
+    final prefs = await SharedPreferences.getInstance();
+    return SatisFaturaFisHelper.eskiBakiye(
+      prefs.getString('token_final') ?? '',
+      cariId,
+      offline: _offline.useOfflineData,
+      tamamlananBelgeId: tamamlananBelgeId,
+    );
+  }
 
+  Future<bool> _yazdirFatura({bool kaydetSecenegi = false}) async {
+    if (_printing) return false;
+    _printing = true;
+    try {
+      if (_localMode) _useLocalNumber();
+      _prepareFaturaFields();
       final plasiyerAd = plasiyerler
           .where((p) => p.Id == fatura.plasiyerid)
           .firstOrNull
           ?.Adsoyad;
-
-      final fisKalemler = kalemler
-          .map((k) => FaturaFisKalem(
-                ad: k.stok?.Ad ?? '-',
-                miktar: k.miktar ?? 0,
-                birimFiyat: k.fiyat ?? 0,
-              ))
-          .toList();
-
-      final satirGen = await YaziciSablonService.instance.getSatirGenisligi();
       final prefs = await SharedPreferences.getInstance();
-      final kullaniciAdi = prefs.getString('kullanici_adi');
-
-      final bytes = svc.buildFaturaFisi(
+      final token = prefs.getString('token_final') ?? '';
+      final belgeId = widget.faturaId ?? _yeniFaturaId;
+      final cariId = fatura.cariid;
+      final yerel = widget.queueItem?.payload;
+      final kayitliBakiye = yerel?['bakiyeCariId'] == cariId
+          ? (yerel?['eskiBakiye'] as num?)?.toDouble()
+          : null;
+      final bakiye = _tamamlamaOncesiBakiye ??
+          kayitliBakiye ??
+          await SatisFaturaFisHelper.eskiBakiye(
+            token,
+            cariId,
+            offline: _offline.useOfflineData,
+            tamamlananBelgeId: _tamamlandi ? belgeId : null,
+          );
+      if (!mounted) return false;
+      return await SatisFaturaFisHelper.onizleVeYazdir(
+        context,
         belgeNo: fatura.belgeserino ?? fatura.belgeno ?? '-',
         tarih: fatura.tarih ?? DateTime.now(),
         cariAd: seciliCari?.Ad ?? '-',
         plasiyerAd: plasiyerAd,
-        kalemler: fisKalemler,
+        kalemler: kalemler,
         araToplam: fatura.aratoplam ?? 0,
         kdvToplam: fatura.kdvtoplam ?? 0,
         genelToplam: fatura.geneltoplam ?? 0,
-        satirGenisligi: satirGen,
-        kullaniciAdi: kullaniciAdi,
+        bakiye: bakiye,
+        token: token,
+        offline: _offline.useOfflineData,
+        kaydetSecenegi: kaydetSecenegi,
       );
-      final ok = await svc.printBytes(bytes);
-      if (!mounted) return;
-      if (ok) {
-        UiFeedback.showSuccess(context, "Fatura yazıcıya gönderildi.");
-      } else {
-        UiFeedback.showError(context, "Yazdırma başarısız.");
-      }
     } catch (e) {
-      if (mounted) UiFeedback.showError(context, e.toString());
+      if (mounted) UiFeedback.showException(context, e);
+      return false;
+    } finally {
+      _printing = false;
     }
   }
 
-  // Offline taslakta hiçbir şey sunucuya kaydedilmedi — header + tüm kalemleri
-  // tek seferde generic 'header_hareket_full' kuyruğuna ekle (DAT ile aynı mantık).
   Future<void> _kaydetOfflineFull() async {
-    final internetYok = !OfflineService.instance.isOnline.value;
-    _prepareFaturaFields();
-    final payload = {
-      'headerEndpoint': '/Fatura/SaveSingle',
-      'hareketEndpoint': '/Faturahareket/SaveSingle',
-      'headerIdField': 'faturaid',
-      'header': fatura.toJson(),
-      'kalemler': kalemler.map((k) => k.toJson()).toList(),
-    };
-    await OfflineService.instance.enqueue('header_hareket_full', payload);
-    if (!mounted) return;
-    final mesaj = internetYok
-        ? "İnternet yok — belge kuyruğa alındı, bağlantı gelince gönderilecek"
-        : "Belge kuyruğa eklendi — online olunca gönderilecek";
-    UiFeedback.showSuccess(context, mesaj);
-    Navigator.of(context).pop(true);
+    if (_savingOffline) return;
+    _savingOffline = true;
+    try {
+      _prepareFaturaFields();
+      final draft = fatura.cariid == null ||
+          fatura.dovizid == null ||
+          fatura.plasiyerid == null ||
+          fatura.projeid == null ||
+          (fatura.dovizid != 1 && (fatura.kur ?? 0) <= 0) ||
+          kalemler.isEmpty ||
+          kalemler.any((line) =>
+              line.stokid == null ||
+              line.depoid == null ||
+              line.olcubrid == null ||
+              (line.miktar ?? 0) <= 0);
+      final cari = seciliCari;
+      final cariId = fatura.cariid;
+      final yerel = widget.queueItem?.payload;
+      final eskiBakiye = (yerel?['bakiyeCariId'] == cariId
+              ? (yerel?['eskiBakiye'] as num?)?.toDouble()
+              : null) ??
+          await _faturaBakiye(cariId);
+      if (!mounted) return;
+      final payload = {
+        'header': fatura.toJson(),
+        'kalemler': kalemler
+            .map((line) => {
+                  ...line.toJson(),
+                  if (line.stok != null)
+                    'Stok': {
+                      'Id': line.stok!.Id,
+                      'Ad': line.stok!.Ad,
+                      'Kod': line.stok!.Kod,
+                    },
+                  if (line.olcubr != null) 'Olcubr': line.olcubr!.toJson(),
+                  if (line.olcubr2 != null) 'Olcubr2': line.olcubr2!.toJson(),
+                })
+            .toList(),
+        'cariTR': _cariTR,
+        if (eskiBakiye != null) 'eskiBakiye': eskiBakiye,
+        if (eskiBakiye != null) 'bakiyeCariId': cariId,
+        if (cari != null)
+          'cari': {'Id': cari.Id, 'Ad': cari.Ad, 'Kod': cari.Kod},
+      };
+      final local = widget.queueItem;
+      if (local == null) {
+        await _offline.enqueue(SatisFaturaOfflineService.queueType, payload,
+            draft: draft);
+      } else {
+        if (!_queueEditLocked)
+          throw StateError('Yerel kayıt artık düzenlenemiyor.');
+        await _offline.updateQueueItem(local.localId, payload, draft: draft);
+      }
+      if (!mounted) return;
+      UiFeedback.showSuccess(
+          context,
+          draft
+              ? 'Taslak cihaza kaydedildi. Gönderim için eksik alanları tamamlayın.'
+              : 'Fatura cihaza kaydedildi. Bağlantı gelince gönderilecek.');
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (mounted) UiFeedback.showException(context, error);
+    } finally {
+      _savingOffline = false;
+    }
   }
 
   Future<void> _showResultDialog(
@@ -2440,13 +2516,9 @@ class _FaturaEklePageState extends State<FaturaEklePage>
                       ? const Color(0xFFE8F5E9)
                       : const Color(0xFFFFEBEE),
                 ),
-                child: Icon(
-                  success ? Icons.check_rounded : Icons.error_outline_rounded,
-                  size: 44,
-                  color: success
-                      ? const Color(0xFF2E7D32)
-                      : const Color(0xFFC62828),
-                ),
+                child: success
+                    ? const ErpCheck(size: 44, color: Color(0xFF2E7D32))
+                    : const Icon(Icons.error_outline_rounded, size: 44, color: Color(0xFFC62828)),
               ),
               const SizedBox(height: 24),
 
@@ -2564,7 +2636,36 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     );
   }
 
+  /// Formdan eklenen kalem listeye hareketle girer ve görünür alana kaydırılır.
+  FaturahareketDto? _girenKalem;
+  final _kalemScroll = ScrollController();
+
+  void _kalemEkle(FaturahareketDto kalem) {
+    kalemler.add(kalem);
+    _girenKalem = kalem;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // Kalemler sekmesi yerine oturmadan listenin boyu bilinmez.
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (!mounted || !_kalemScroll.hasClients) return;
+      final son = _kalemScroll.position.maxScrollExtent;
+      if (ErpMotion.reduced(context)) {
+        _kalemScroll.jumpTo(son);
+      } else {
+        _kalemScroll.animateTo(son,
+            duration: const Duration(milliseconds: 280),
+            curve: ErpMotion.easeOut);
+      }
+    });
+  }
+
+  bool _yeniGirdi(FaturahareketDto kalem) {
+    if (!identical(_girenKalem, kalem)) return false;
+    _girenKalem = null;
+    return true;
+  }
+
   Future<void> _addKalem() async {
+    if (_blockOfflineServerEdit()) return;
     if (seciliCari == null) {
       UiFeedback.showWarning(context, "Önce cari seçiniz!");
       return;
@@ -2577,8 +2678,9 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         stoklar: stoklar,
         cariTR: _cariTR,
         varsayilanDepoId: _plasiyerDepoId,
-        bakiyeUyar: true);
-    if (k == null || !mounted) return;
+        bakiyeUyar: !_offline.useOfflineData,
+        cacheForSales: true);
+    if (k == null || !mounted || _blockOfflineServerEdit()) return;
 
     // Edit modda direkt kaydet
     if (_isEditMode) {
@@ -2594,7 +2696,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         if (!mounted) return;
         Navigator.of(context).pop();
         setState(() {
-          kalemler.add(k);
+          _kalemEkle(k);
           _recalcFaturaToplam();
         });
         _tabController.animateTo(1);
@@ -2610,12 +2712,12 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     final manuelOffline = await OfflineService.instance.getOfflineMode();
     final internetYok = !OfflineService.instance.isOnline.value;
     if (_offlineDraft || manuelOffline || internetYok) {
-      _offlineDraft = true;
+      _useLocalNumber();
       k.teslimtarihi ??= fatura.teslimtarihi;
       _prepareDovizHareket(k);
       if (!mounted) return;
       setState(() {
-        kalemler.add(k);
+        _kalemEkle(k);
         _recalcFaturaToplam();
       });
       _tabController.animateTo(1);
@@ -2702,7 +2804,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       if (!mounted) return;
       Navigator.of(context).pop();
       setState(() {
-        kalemler.add(k);
+        _kalemEkle(k);
         _recalcFaturaToplam();
       });
       _tabController.animateTo(1);
@@ -2719,84 +2821,164 @@ class _FaturaEklePageState extends State<FaturaEklePage>
 
   // ── Hızlı Barkod Okut ────────────────────────────────────────────────────
   Future<void> _addHizliBarkodKalemler() async {
+    if (_blockOfflineServerEdit()) return;
     if (seciliCari == null) {
       UiFeedback.showWarning(context, "Önce cari seçiniz!");
       return;
     }
 
-    final result = await showQuickBarcodeScanSheet(
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final token = prefs.getString('token_final') ?? '';
+    final dovizId = fatura.dovizid ?? _tlDovizId ?? 1;
+    final birim = dovizler.where((d) => d.Id == dovizId).firstOrNull?.Birim;
+    final stokDetaylari = <int, StokDto>{};
+
+    Future<StokDto?> stokDetayi(int id) async {
+      final mevcut = stokDetaylari[id];
+      if (mevcut != null) return mevcut;
+      final stok = await _lookup
+          .getStock(token, id, offline: _offline.useOfflineData)
+          .timeout(const Duration(seconds: 8));
+      if (stok != null) stokDetaylari[id] = stok;
+      return stok;
+    }
+
+    var eklenen = 0;
+    await showQuickBarcodeScanSheet(
       context,
       stoklar: stoklar,
-      title: "Hızlı Barkod Okut",
+      sale: QuickBarcodeSaleOptions(
+        currency: birim ?? ParaBirimiHelper.adById(dovizId),
+        priceLimits: (stok) => stokDetaylari[stok.Id]?.fiyatKaydi(dovizId),
+        enforcePriceLimits: AuthorizationSession.instance.satisFiyatiLimitiUygula &&
+            !_offline.useOfflineData,
+        loadPrice: (stok) async {
+          final id = stok.Id;
+          if (id == null) return null;
+          final detay = await stokDetayi(id);
+          if (detay == null) return null;
+          final fiyatlar = detay.Stokfiyat
+              .where((f) => (f.Satisfiyat ?? 0) > 0);
+          final tlId = _tlDovizId ?? 1;
+          final fiyat = fiyatlar
+              .where((f) => (f.Dovizid ?? tlId) == dovizId)
+              .firstOrNull
+              ?.Satisfiyat;
+          if (fiyat != null) return fiyat;
+          final kur = fatura.kur;
+          if (_tryMi || kur == null || kur <= 0) return null;
+          final tlFiyat = fiyatlar
+              .where((f) => (f.Dovizid ?? tlId) == tlId)
+              .firstOrNull
+              ?.Satisfiyat;
+          return tlFiyat == null ? null : tlFiyat / kur;
+        },
+        saveLines: (lines) async {
+          final hatalar = await _hizliBarkodKalemleriniEkle(
+            token,
+            lines,
+            stokDetayi,
+          );
+          eklenen += lines.length - hatalar.length;
+          return hatalar;
+        },
+      ),
     );
-    if (result == null || result.lines.isEmpty || !mounted) return;
+    if (!mounted || eklenen == 0) return;
+    _tabController.animateTo(1);
+    UiFeedback.showSuccess(context, '$eklenen kalem eklendi');
+  }
 
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString("token_final") ?? "";
+  Future<Map<QuickBarcodeLine, String>> _hizliBarkodKalemleriniEkle(
+    String token,
+    List<QuickBarcodeLine> lines,
+    Future<StokDto?> Function(int) stokDetayi,
+  ) async {
+    Map<QuickBarcodeLine, String> tumuneHata(String mesaj) =>
+        {for (final line in lines) line: mesaj};
+
+    final offline = _offline.useOfflineData;
+    if (offline && (widget.faturaId != null || _yeniFaturaId != null)) {
+      return tumuneHata('Sunucudaki faturayı değiştirmek için bağlantı gerekli.');
+    }
+    final dovizli = !_tryMi;
+    final kur = dovizli ? fatura.kur : 1.0;
+    if (kur == null || !kur.isFinite || kur <= 0) {
+      return tumuneHata('Birim fiyatları kaydetmek için geçerli bir kur girin.');
+    }
+
+    final int? depoId;
+    final int? projeId;
+    try {
+      depoId = _plasiyerDepoId ??
+          (offline
+              ? await VarsayilanDepoHelper.pickFrom(
+                  await _salesOffline.depots(token, offline: true))
+              : await VarsayilanDepoHelper.getId(token));
+      projeId = fatura.projeid ??
+          (offline
+              ? await VarsayilanProjeHelper.pickFrom(projeler)
+              : await VarsayilanProjeHelper.getId(token));
+    } catch (_) {
+      return tumuneHata('Depo veya proje bilgisi alınamadı. Tekrar deneyin.');
+    }
+
     final svc = FaturaService();
-
-    _showMiniLoading("Kalemler hazırlanıyor...");
-
-    final yeniKalemler = <FaturahareketDto>[];
-    final varsayilanDepoId =
-        _plasiyerDepoId ?? await VarsayilanDepoHelper.getId(token);
-    final varsayilanProjeId =
-        fatura.projeid ?? await VarsayilanProjeHelper.getId(token);
-
-    for (final line in result.lines) {
-      final stokListDto = line.stok;
-      if (stokListDto == null || stokListDto.Id == null) continue;
-
-      final k = FaturahareketDto();
-      k.depoid ??= varsayilanDepoId;
-      k.projeid ??= varsayilanProjeId;
-      k.stokid = stokListDto.Id;
-      k.stok =
-          StokDto(Id: stokListDto.Id, Kod: stokListDto.Kod, Ad: stokListDto.Ad);
-      k.miktar = line.quantity;
-      k.kdvorani = 20.0;
-      k.fiyat = 0.0;
-      k.teslimtarihi = fatura.teslimtarihi;
-
-      // Full stok: KDV, satış fiyatı, ölçü birimi, tevkifat
-      try {
-        final sf = await StokService().getStokById(token, stokListDto.Id!);
-        final kdvSatis = sf.Kdvsatis ?? 0;
-        k.kdvorani =
-            kdvSatis > 0 ? (kdvSatis <= 1.0 ? kdvSatis * 100 : kdvSatis) : 20.0;
-
-        final fiyatlar = sf.Stokfiyat;
-        if (fiyatlar.isNotEmpty) {
-          final eslesen =
-              fiyatlar.where((f) => f.Dovizid == fatura.dovizid).firstOrNull;
-          final fd = eslesen ?? fiyatlar.first;
-          k.fiyat = fd.Satisfiyat ?? 0;
-        }
-
-        // Ölçü birimi
-        final birimler = sf.Stokolcubr.where((s) => s.Olcubr != null)
-            .map((s) => s.Olcubr!)
-            .toList();
-        if (sf.Temelolcubr != null) birimler.insert(0, sf.Temelolcubr!);
-        final gorulen = <int>{};
-        final tekBirimler =
-            birimler.where((o) => o.Id != null && gorulen.add(o.Id!)).toList();
-        if (tekBirimler.isNotEmpty) k.olcubrid = tekBirimler.first.Id;
-
-        // Tevkifat
-        if (_cariTR && (sf.Tevkifatorani ?? 0) > 0) {
-          k.tevkifatorani = sf.Tevkifatorani;
-        }
-      } catch (_) {
-        // Full stok yüklenemezse varsayılanlarla devam et
+    final hatalar = <QuickBarcodeLine, String>{};
+    final yeniKalemler = <QuickBarcodeLine, FaturahareketDto>{};
+    for (final line in lines) {
+      final stokId = line.stok?.Id;
+      if (stokId == null) {
+        hatalar[line] = 'Stok bulunamadı.';
+        continue;
       }
 
-      // Hesapla
+      StokDto? stok;
+      try {
+        stok = await stokDetayi(stokId);
+      } catch (_) {
+        // Ayrıntı alınamadığında kalem yeniden denenebilir.
+      }
+      if (stok == null) {
+        hatalar[line] = 'Stok ayrıntısı alınamadı. Tekrar deneyin.';
+        continue;
+      }
+
+      final birimler = stok.Stokolcubr.map((b) => b.Olcubr).whereType<OlcubrDto>();
+      final temelId = stok.Temelolcubrid;
+      final olcu = stok.Temelolcubr ??
+          (temelId == null
+              ? birimler.firstOrNull
+              : birimler.where((o) => o.Id == temelId).firstOrNull);
+      final olcuId = temelId ?? olcu?.Id;
+      if (olcuId == null) {
+        hatalar[line] = 'Stok kartında ölçü birimi tanımlı değil.';
+        continue;
+      }
+
+      final kdv = stok.Kdvsatis ?? 0;
+      final k = FaturahareketDto()
+        ..depoid = depoId
+        ..projeid = projeId
+        ..stokid = stokId
+        ..stok = stok
+        ..miktar = line.quantity
+        ..paketadedi = line.scanCount
+        ..fiyat = line.unitPrice! * kur
+        ..dovizfiyat = dovizli ? line.unitPrice : null
+        ..teslimtarihi = fatura.teslimtarihi
+        ..olcubr = olcu
+        ..olcubrid = olcuId
+        ..olcubrcarpim = stok.multiplierFor(olcuId)
+        ..kdvorani = kdv > 0 ? (kdv <= 1 ? kdv * 100 : kdv) : 20.0
+        ..tevkifatorani = _cariTR ? stok.Tevkifatorani : null;
+
       final sonuc = FaturaHesapHelper.hesaplaKalem(
-        miktar: k.miktar ?? 1,
-        fiyat: k.fiyat ?? 0,
+        miktar: k.miktar!,
+        fiyat: k.fiyat!,
         iskontoTutar: 0,
-        kdvOrani: k.kdvorani ?? 0,
+        kdvOrani: k.kdvorani!,
         tevkifatOrani: k.tevkifatorani ?? 0,
         kdvDahil: fatura.kdvdahil ?? true,
         malFazlasiAdet: 0,
@@ -2807,112 +2989,59 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       k.tevkifattutar = sonuc.tevkifattutar;
       k.tutar = sonuc.tutar;
       _prepareDovizHareket(k);
-
-      yeniKalemler.add(k);
+      yeniKalemler[line] = k;
     }
 
-    if (yeniKalemler.isEmpty) {
-      if (mounted) Navigator.of(context).pop();
-      if (mounted)
-        UiFeedback.showWarning(context, "Eklenecek stok bulunamadı!");
-      return;
-    }
-
-    // Edit modda direkt ekle
-    if (_isEditMode) {
-      int savedCount = 0;
-      String? ilkHata;
-      final kaydedilenler = <FaturahareketDto>[];
-      for (final k in yeniKalemler) {
-        k.faturaid = widget.faturaId;
+    if (yeniKalemler.isEmpty || !mounted) return hatalar;
+    final kaydedilenler = <FaturahareketDto>[];
+    if (_localMode) {
+      _useLocalNumber();
+      kaydedilenler.addAll(yeniKalemler.values);
+    } else {
+      String? faturaId = widget.faturaId ?? _yeniFaturaId;
+      if (faturaId == null) {
         try {
-          final savedId = await svc.saveRowSingle(token, k);
-          if (savedId != null) k.id = savedId;
-          kaydedilenler.add(k);
-          savedCount++;
+          _prepareFaturaFields();
+          faturaId = await svc.saveSingle(token, fatura);
+          if (faturaId.isEmpty) {
+            return tumuneHata('Fatura kayıt numarası alınamadı.');
+          }
+          _yeniFaturaId = faturaId;
+        } on YetkiHatasi catch (e) {
+          return tumuneHata(e.mesaj);
         } catch (e) {
-          ilkHata ??= e.toString();
+          final mesaj = e is Exception
+              ? e.toString().replaceFirst('Exception: ', '')
+              : 'Fatura kaydedilemedi.';
+          return tumuneHata(mesaj);
         }
       }
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      setState(() {
-        kalemler.addAll(kaydedilenler);
-        _recalcFaturaToplam();
-        _tabController.animateTo(1);
-      });
-      if (ilkHata != null) {
-        UiFeedback.showError(context,
-            "$savedCount kalem eklendi, ${yeniKalemler.length - savedCount} kalem kaydedilemedi: $ilkHata");
-      } else {
-        UiFeedback.showSuccess(context, "$savedCount kalem eklendi");
-      }
-      return;
-    }
 
-    // Offline mod kontrolü
-    final manuelOffline = await OfflineService.instance.getOfflineMode();
-    final internetYok = !OfflineService.instance.isOnline.value;
-    if (_offlineDraft || manuelOffline || internetYok) {
-      _offlineDraft = true;
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      setState(() {
-        kalemler.addAll(yeniKalemler);
-        _recalcFaturaToplam();
-        _tabController.animateTo(1);
-      });
-      UiFeedback.showSuccess(
-          context, "${yeniKalemler.length} kalem eklendi (offline)");
-      return;
-    }
-
-    // Yeni fatura modu: gerekirse önce fatura header kaydet
-    if (_yeniFaturaId == null) {
-      try {
-        _prepareFaturaFields();
-        _yeniFaturaId = await svc.saveSingle(token, fatura);
-      } catch (e) {
-        if (!mounted) return;
-        Navigator.of(context).pop();
-        UiFeedback.showException(context, e);
-        return;
+      for (final entry in yeniKalemler.entries) {
+        final kalem = entry.value..faturaid = faturaId;
+        try {
+          kalem.id = await svc.saveRowSingle(token, kalem);
+          kaydedilenler.add(kalem);
+        } on FaturaKalemKayitHatasi catch (e) {
+          hatalar[entry.key] = e.mesaj;
+        } on YetkiHatasi catch (e) {
+          hatalar[entry.key] = e.mesaj;
+        } catch (_) {
+          hatalar[entry.key] = 'Kalem kaydedilemedi. Bağlantıyı kontrol edin.';
+        }
       }
     }
 
-    // Kalemleri sırayla kaydet
-    int savedCount = 0;
-    String? ilkHata;
-    final kaydedilenler = <FaturahareketDto>[];
-    for (final k in yeniKalemler) {
-      k.faturaid = _yeniFaturaId;
-      try {
-        final savedId = await svc.saveRowSingle(token, k);
-        if (savedId != null) k.id = savedId;
-        kaydedilenler.add(k);
-        savedCount++;
-      } catch (e) {
-        ilkHata ??= e.toString();
-      }
-    }
-
-    if (!mounted) return;
-    Navigator.of(context).pop();
-    setState(() {
+    if (mounted && kaydedilenler.isNotEmpty) {
       kalemler.addAll(kaydedilenler);
       _recalcFaturaToplam();
-      _tabController.animateTo(1);
-    });
-    if (ilkHata != null) {
-      UiFeedback.showError(context,
-          "$savedCount kalem eklendi, ${yeniKalemler.length - savedCount} kalem kaydedilemedi: $ilkHata");
-    } else {
-      UiFeedback.showSuccess(context, "$savedCount kalem eklendi");
     }
+    return hatalar;
   }
 
   // ── Tek Barkod ile Kalem Ekle (kamera veya terminal) ─────────────────────
   Future<void> _addDirekBarkodKalem({bool camera = false}) async {
+    if (_blockOfflineServerEdit()) return;
     if (seciliCari == null) {
       UiFeedback.showWarning(context, "Önce cari seçiniz!");
       return;
@@ -2935,9 +3064,8 @@ class _FaturaEklePageState extends State<FaturaEklePage>
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text("Barkod Okut",
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          content: TextField(
+          content: BarcodeKeyboardField(
             controller: ctrl,
-            autofocus: true,
             decoration: InputDecoration(
               hintText: "Barkod",
               prefixIcon: const Icon(Icons.barcode_reader),
@@ -2962,14 +3090,8 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     if (barcode == null || barcode.trim().isEmpty || !mounted) return;
 
     // Stok listesinde barkodla ara
-    final normalized = barcode.trim().toLowerCase();
-    StokListDto? bulunan;
-    for (final s in stoklar) {
-      if (s.getBarkodListesi().any((b) => b.toLowerCase() == normalized)) {
-        bulunan = s;
-        break;
-      }
-    }
+    final match = await StockBarcodeIndex.lookup(stoklar, barcode);
+    final bulunan = match.stock;
     if (bulunan == null) {
       if (mounted) UiFeedback.showWarning(context, "Stok bulunamadı: $barcode");
       return;
@@ -2977,6 +3099,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
 
     // Kalem formunu bulunan stokla pre-fill ederek aç
     final preK = FaturahareketDto();
+    preK.miktar = match.quantity;
     preK.stokid = bulunan.Id;
     preK.stok = StokDto(Id: bulunan.Id, Kod: bulunan.Kod, Ad: bulunan.Ad);
 
@@ -2990,9 +3113,12 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       stoklar: stoklar,
       cariTR: _cariTR,
       varsayilanDepoId: _plasiyerDepoId,
-      bakiyeUyar: true,
+      bakiyeUyar: !_offline.useOfflineData,
+      cacheForSales: true,
     );
-    if (res == null || !mounted) return;
+    if (res == null || !mounted || _blockOfflineServerEdit()) return;
+
+    res.paketadedi = res.stokid == bulunan.Id ? 1 : null;
 
     // Aynı _addKalem kaydetme akışı
     res.teslimtarihi ??= fatura.teslimtarihi;
@@ -3009,7 +3135,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
         if (!mounted) return;
         Navigator.of(context).pop();
         setState(() {
-          kalemler.add(res);
+          _kalemEkle(res);
           _recalcFaturaToplam();
         });
         _tabController.animateTo(1);
@@ -3025,10 +3151,10 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     final manuelOffline = await OfflineService.instance.getOfflineMode();
     final internetYok = !OfflineService.instance.isOnline.value;
     if (_offlineDraft || manuelOffline || internetYok) {
-      _offlineDraft = true;
       if (!mounted) return;
+      _useLocalNumber();
       setState(() {
-        kalemler.add(res);
+        _kalemEkle(res);
         _recalcFaturaToplam();
       });
       _tabController.animateTo(1);
@@ -3062,7 +3188,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       if (!mounted) return;
       Navigator.of(context).pop();
       setState(() {
-        kalemler.add(res);
+        _kalemEkle(res);
         _recalcFaturaToplam();
       });
       _tabController.animateTo(1);
@@ -3209,13 +3335,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
   }
 
   // --- YARDIMCI WIDGETLAR ---
-  Widget _inputLabel(String label) => Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 4),
-      child: Text(label,
-          style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              color: _scheme.onSurfaceVariant)));
+  Widget _inputLabel(String label) => ErpFieldLabel(label);
 
   Widget _buildSectionCard({
     String? title,
@@ -3223,50 +3343,8 @@ class _FaturaEklePageState extends State<FaturaEklePage>
     Color? iconColor,
     required List<Widget> children,
   }) {
-    final bool hasHeader = (title != null && title.isNotEmpty) || icon != null;
-
-    return Container(
-      padding: EdgeInsets.all(_modern ? 16 : 12),
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: _scheme.surface,
-        border:
-            Border.all(color: _scheme.outlineVariant.withValues(alpha: .45)),
-        borderRadius: BorderRadius.circular(_modern ? 18 : 16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: _modern ? 0 : .015),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (hasHeader) ...[
-            Row(
-              children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 18, color: iconColor ?? primaryColor),
-                  const SizedBox(width: 8),
-                ],
-                if (title != null && title.isNotEmpty)
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: iconColor ?? primaryColor,
-                    ),
-                  ),
-              ],
-            ),
-            const Divider(height: 20, thickness: 0.5),
-          ],
-          ...children,
-        ],
-      ),
+    return ErpFormSection(
+      title: title, icon: icon, iconColor: iconColor, children: children,
     );
   }
 
@@ -3274,27 +3352,7 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       {required String label,
       required String value,
       required VoidCallback onTap}) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      InkWell(
-          onTap: onTap,
-          child: Container(
-              height: 45,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _scheme.outlineVariant)),
-              child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                        child: Text(value,
-                            style: const TextStyle(fontSize: 13),
-                            overflow: TextOverflow.ellipsis)),
-                    const Icon(Icons.chevron_right,
-                        size: 20, color: Colors.grey)
-                  ]))),
-    ]);
+    return ErpLookupField(label: label, value: value, onTap: onTap);
   }
 
   Widget _buildDropdown<T>(
@@ -3303,26 +3361,9 @@ class _FaturaEklePageState extends State<FaturaEklePage>
       required List<DropdownMenuItem<T>> items,
       required ValueChanged<T?> onChanged}) {
     final safeValue = items.any((e) => e.value == value) ? value : null;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      Container(
-          height: 45,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _scheme.outlineVariant)),
-          child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                  value: safeValue,
-                  items: items,
-                  onChanged: onChanged,
-                  isExpanded: true,
-                  isDense: true,
-                  style: TextStyle(
-                      fontFamily: 'Roboto',
-                      fontSize: 13,
-                      color: _scheme.onSurface)))),
-    ]);
+    return ErpChoiceField<T>(
+      label: label, value: safeValue, items: items, onChanged: onChanged,
+    );
   }
 
 // ─── Açıklama alanı yardımcıları ─────────────────────────────────────────

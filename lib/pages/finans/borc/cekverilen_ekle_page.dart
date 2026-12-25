@@ -1,3 +1,6 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
@@ -368,6 +371,7 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
 
   bool _loading = true;
   bool _saving = false;
+  String? _savedLabel;
   bool _devir = false;
   List<BankahesapDto> _hesaplar = [];
   BankahesapDto? _hesap;
@@ -418,7 +422,7 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
     super.initState();
     final now = DateTime.now();
     _yilListesi = List.generate(7, (i) => now.year - i);
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(length: 4, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabs.addListener(() {
       if (mounted) setState(() {});
     });
@@ -644,7 +648,7 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
   _CekItem _formdanCek() {
     return _CekItem()
       ..cekSeri = _cekSeri
-      ..belgeNo = _cekNoCtrl.text.trim()
+      ..belgeNo = belgeNoTamamla(_cekNoCtrl.text)
       ..cekNumarasi = _matbuCtrl.text.trim()
       ..vade = _parseDate(_vadeCtrl.text)
       ..odeme =
@@ -875,7 +879,10 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
       listedekiler.add(_formdanCek());
     }
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _savedLabel = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
@@ -910,7 +917,7 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
         ..plasiyerid = _seciliPlasiyer?.Id
         ..belgeseri = _bordroSeri
         ..belgeyil = _seciliYil
-        ..belgeno = _bordroNoCtrl.text.trim()
+        ..belgeno = belgeNoTamamla(_bordroNoCtrl.text)
         ..belgeserino = '${_bordroSeri ?? ''}$_seciliYil'
         ..belgeturu = BelgeTuruCouples.cekBordroBorc
         ..tarih = tarih
@@ -929,7 +936,8 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
           'body': dto.toJson(),
         });
         if (!mounted) return;
-        UiFeedback.showSuccess(
+        setState(() => _savedLabel = 'Cihaza kaydedildi');
+        await UiFeedback.showSuccess(
           context,
           internetYok
               ? "İnternet yok — kayıt kuyruğa alındı, bağlantı gelince gönderilecek"
@@ -943,7 +951,8 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
           dto.cekverilenhareket!.map((e) => e.toJson()).toList());
 
       if (!mounted) return;
-      UiFeedback.showSuccess(context, 'Çek bordrosu kaydedildi.',
+      setState(() => _savedLabel = 'Kaydedildi');
+      await UiFeedback.showSuccess(context, 'Çek bordrosu kaydedildi.',
           autoPop: true);
     } catch (e) {
       if (mounted) UiFeedback.showException(context, e);
@@ -1248,7 +1257,7 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
                         fontSize: 13,
                         color: _scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w500)),
-                Text('${NumberFormatHelper.format(_bordroToplam)} ₺',
+                ErpTotal(_bordroToplam, (v) => '${NumberFormatHelper.format(v)} ₺',
                     style: TextStyle(
                         fontFamily: 'Roboto',
                         fontSize: 16,
@@ -1404,7 +1413,9 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
                   child: PermissionAction(
                       modules: [1012],
                       access: Access.write,
-                      child: ElevatedButton.icon(
+                      child: _saving
+                          ? ErpSaveStatus(done: _savedLabel != null, success: _savedLabel ?? 'Kaydedildi')
+                          : ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: son ? _kGreen : _kBlue,
                           foregroundColor: _scheme.onPrimary,
@@ -1413,23 +1424,15 @@ class _CekverilenEklePageState extends State<CekverilenEklePage>
                               borderRadius: BorderRadius.circular(12)),
                           elevation: 0,
                         ),
-                        icon: _saving
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: _scheme.onPrimary))
-                            : Icon(
+                        icon: Icon(
                                 son
                                     ? Icons.check_rounded
                                     : Icons.arrow_forward_rounded,
                                 size: 18),
                         label: _butonYazi(
-                            _saving
-                                ? 'Kaydediliyor...'
-                                : (son ? 'Kaydet' : 'Sonraki'),
+                            (son ? 'Kaydet' : 'Sonraki'),
                             yaziStil),
-                        onPressed: _saving ? null : _ileri,
+                        onPressed: _ileri,
                       )),
                 ),
               ),

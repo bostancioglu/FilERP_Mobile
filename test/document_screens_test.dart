@@ -13,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:FilERP/theme/app_theme.dart';
 import 'package:FilERP/theme/theme_controller.dart';
 import 'package:FilERP/services/cache/list_cache_service.dart';
+import 'package:FilERP/services/offline/offline_service.dart';
 import 'package:FilERP/pages/cari/cari_list_page.dart';
 import 'package:FilERP/pages/stok/stok_list_page.dart';
 import 'package:FilERP/pages/fatura/Satisfaturasi/satisfatura_list.dart';
@@ -60,6 +61,7 @@ final _products = [
 final _documents = [
   {
     'Id': 'document-1',
+    'Kayityapankulid': 17,
     'Belgeserino': 'SF2026000000001',
     'Tarih': '2026-10-28',
     'Belgedurum': 1,
@@ -72,6 +74,7 @@ final _documents = [
   },
   {
     'Id': 'document-2',
+    'Kayityapankulid': 17,
     'Belgeserino': 'SF2026000000002',
     'Tarih': '2026-10-27',
     'Belgedurum': 0,
@@ -81,6 +84,7 @@ final _documents = [
   },
   {
     'Id': 'document-3',
+    'Kayityapankulid': 17,
     'Belgeserino': 'SF2026000000003',
     'Tarih': '2026-10-26',
     'Belgedurum': 1,
@@ -91,6 +95,7 @@ final _documents = [
   },
   {
     'Id': 'document-4',
+    'Kayityapankulid': 17,
     'Belgeserino': 'SF2026000000004',
     'Tarih': '2026-10-25',
     'Belgedurum': 0,
@@ -106,7 +111,19 @@ void main() {
   setUpAll(() async {
     cache = await Directory.systemTemp.createTemp('filerp_ui_test_');
     Hive.init(cache.path);
+    // Keep asynchronous cache writes inside the widget test clock.
+    await Hive.openBox<String>('list_cache', bytes: Uint8List(0));
     await ListCacheService.instance.init();
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('dev.fluttercommunity.plus/connectivity'),
+        (_) async => ['wifi']);
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('dev.fluttercommunity.plus/connectivity_status'),
+        (_) async => null);
+    await OfflineService.instance.init();
     for (final entry in {
       'Roboto': 'assets/fonts/Roboto-Regular.ttf',
       'MaterialIcons': 'fonts/MaterialIcons-Regular.otf'
@@ -116,6 +133,7 @@ void main() {
     }
   });
   tearDownAll(() async {
+    OfflineService.instance.dispose();
     await Hive.close();
     await cache.delete(recursive: true);
   });
@@ -147,7 +165,16 @@ void main() {
             previousErrorHandler?.call(details);
           };
           addTearDown(() => FlutterError.onError = previousErrorHandler);
-          SharedPreferences.setMockInitialValues({});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          final operationList = const {
+            'satis_fatura_list',
+            'alis_fatura_list',
+            'satis_irsaliye_list',
+            'alis_irsaliye_list',
+          }.contains(entry.key);
+          SharedPreferences.setMockInitialValues({
+            if (operationList) 'token_final': 'fixture.$claims.signature',
+          });
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -157,20 +184,18 @@ void main() {
           var writes = 0;
           try {
             await http.runWithClient(() async {
-              await tester.runAsync(() async {
-                await tester.pumpWidget(RepaintBoundary(
-                    key: capture,
-                    child: MaterialApp(
-                      debugShowCheckedModeBanner: false,
-                      theme: AppTheme.build(brightness, design: design),
-                      initialRoute: '/screen',
-                      routes: {
-                        '/': (_) => const Scaffold(),
-                        '/screen': (_) => entry.value()
-                      },
-                    )));
-                await Future<void>.delayed(const Duration(milliseconds: 200));
-              });
+              await tester.pumpWidget(RepaintBoundary(
+                  key: capture,
+                  child: MaterialApp(
+                    debugShowCheckedModeBanner: false,
+                    theme: AppTheme.build(brightness, design: design),
+                    initialRoute: '/screen',
+                    routes: {
+                      '/': (_) => const Scaffold(),
+                      '/screen': (_) => entry.value()
+                    },
+                  )));
+
               await tester.pumpAndSettle();
               expect(tester.takeException(), isNull);
               expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -239,6 +264,13 @@ void main() {
                     field, entry.key == 'stok_list' ? '869000000002' : 'Kuzey');
                 await tester.pumpAndSettle();
                 expect(tester.takeException(), isNull);
+                if (entry.key == 'cari_list') {
+                  expect(find.text('Bakiye: 125,50 ₺ B'), findsOneWidget);
+                }
+                if (entry.key == 'stok_list') {
+                  expect(find.textContaining('Mevcut stok: 8 PAKET'),
+                      findsOneWidget);
+                }
                 expect(
                     find.textContaining(entry.key == 'stok_list'
                         ? 'Filtre Kahve'
@@ -260,6 +292,9 @@ void main() {
                 tester.testTextInput.hide();
                 FocusManager.instance.primaryFocus?.unfocus();
                 await tester.pumpAndSettle();
+                if (entry.key == 'cari_list') {
+                  expect(find.text('Bakiye: 0,00 ₺'), findsOneWidget);
+                }
                 if (entry.key.contains('fatura') ||
                     entry.key.contains('irsaliye')) {
                   await applyListFilters(tester, status: 0);
@@ -304,10 +339,28 @@ void main() {
               await tester.pumpAndSettle();
             },
                 () => MockClient((request) async {
-                      if (request.method != 'GET') writes++;
                       final p = request.url.path;
+                      final isBalanceQuery =
+                          p.endsWith('/VW_Carihareket/Filter');
+                      if (request.method != 'GET' && !isBalanceQuery) writes++;
                       Object data = [];
-                      if (p.endsWith('/Cari')) data = _customers;
+                      if (isBalanceQuery) {
+                        data = [
+                          {'Cariid': 2, 'Subeid': 2, 'Borctutar': 125.5}
+                        ];
+                      }
+                      if (p.contains('/VW_Stokbakiyesubedepo/BySubeid/')) {
+                        data = [
+                          {
+                            'Stokid': 2,
+                            'Depoid': 1,
+                            'Olcubr': 'PAKET',
+                            'Bakiye': 8,
+                          }
+                        ];
+                      }
+                      if (p.endsWith('/Cari') ||
+                          p.endsWith('/Cari/AllWithoutAuth')) data = _customers;
                       if (p.contains('/Cari/CariFull/'))
                         data = _customers.first;
                       if (p.contains('/Stok/AllWithoutAuth')) data = _products;

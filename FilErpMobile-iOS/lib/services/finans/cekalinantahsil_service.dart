@@ -1,3 +1,4 @@
+import 'negotiable_collection_service.dart';
 import 'dart:convert';
 import 'package:FilERP/services/auth/authorized_http.dart' as http;
 import '../../helpers/response.dart';
@@ -12,14 +13,9 @@ class CekalinantahsilService {
       };
 
   Future<List<CekalinantahsilDto>> getAll(String token) async {
-    final res = await http.get(
-      Uri.parse('${ApiConfig.baseUrl}/Cekalinantahsil'),
-      headers: _h(token),
-    );
-    if (res.statusCode != 200) throw Exception(parseApiError(res));
-    final body = jsonDecode(utf8.decode(res.bodyBytes));
-    final List list = body['Data'] ?? [];
-    return list.map((e) => CekalinantahsilDto.fromJson(e as Map<String, dynamic>)).toList();
+    final rows = await const NegotiableCollectionService(
+        NegotiableCollection.cheque).list(token);
+    return rows.map(CekalinantahsilDto.fromJson).toList();
   }
 
   Future<CekalinantahsilDto> getFull(String token, String id) async {

@@ -21,7 +21,7 @@ class MenuAccess {
         s == 'cikis') return [-1];
     if (s == 'fatura') return [301, 302];
     if (s == 'irsaliye') return [501, 502];
-    if (s == 'siparis') return [401, 402];
+    if (s == 'siparis' || s == 'siparisler') return [401, 402, 403, 404];
     if (s == 'teklif') return [601, 602];
     if (s == 'finans')
       return [
@@ -30,9 +30,11 @@ class MenuAccess {
         ...modules('Çek'),
         ...modules('Senet'),
         1025,
+        1027,
       ];
     if (s == 'depo') return [801];
-    if (s.contains('arac yukl') || s == 'dat' || s.contains('transfer'))
+    if (s.contains('arac yukl') || s.contains('arac bosalt') ||
+        s == 'dat' || s.contains('transfer'))
       return [801];
     if (s.contains('ambar')) return [1301];
     if (s.contains('konum')) return [3];
@@ -122,6 +124,7 @@ class MenuAccess {
       return [201];
     }
     if (s.contains('stok')) {
+      if (s.contains('sayim')) return [s.contains('fark') ? 5079 : 115];
       if (s.contains('hareket')) return [5001];
       if (s.contains('bakiye') || s.contains('durum')) return [5002, 6002];
       return [101];
@@ -132,9 +135,13 @@ class MenuAccess {
       return [s.contains('alis') ? 302 : 301];
     }
     if (s.contains('irsaliye')) return [s.contains('alis') ? 502 : 501];
+    if (s.contains('siparis') && s.contains('onay')) {
+      return [s.contains('alis') ? 404 : 403];
+    }
     if (s.contains('siparis')) return [s.contains('alis') ? 402 : 401];
     if (s.contains('teklif')) return [s.contains('alis') ? 602 : 601];
     if (s.contains('tahsilat')) return [1025];
+    if (s == 'odemeler') return [1027];
     if (s.contains('kasa') || normalize(parent) == 'kasa') {
       if (s.contains('rapor') || s.contains('genel durum')) return [5031];
       if (s == 'kasa') return [1001, 1003, 5031];

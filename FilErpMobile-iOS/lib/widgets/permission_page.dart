@@ -9,6 +9,7 @@ class PageAccess {
     if (policy == null)
       return [-1]; // Internal selectors/dialogs use their owning route.
     final dynamic value = page;
+    if (policy.dynamicKind == 'orderApproval') return [value.onayModulu as int];
     if (policy.dynamicKind == 'sales') return [value.sales == true ? 601 : 602];
     if (policy.dynamicKind == 'report')
       return MenuAccess.modules(value.tanim.baslik as String);
@@ -31,7 +32,8 @@ class PageAccess {
       'editKasa' => value.editKasa,
       'editBanka' => value.editBanka,
       'editHareket' => value.editHareket,
-      'editTahsilat' => value.editTahsilat,
+      'editTahsilat' => value.serverEdit,
+      'editOdemeId' => value.editOdemeId,
       'quoteId' => value.quoteId,
       'faturaId' => value.faturaId,
       'irsaliyeId' => value.irsaliyeId,

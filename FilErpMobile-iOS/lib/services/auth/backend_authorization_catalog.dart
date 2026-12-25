@@ -12,6 +12,12 @@ class BackendAccessRule {
 
 const backendAccessRules = <BackendAccessRule>[
   BackendAccessRule(
+      'erp', 'POST', r'^/ebelge/alis-fatura/cari-liste$', 302, Access.read),
+  BackendAccessRule(
+      'erp', 'POST', r'^/ebelge/send-invoice/[^/]+$', 301, Access.read),
+  BackendAccessRule(
+      'erp', 'POST', r'^/ebelge/send-waybill/[^/]+$', 501, Access.read),
+  BackendAccessRule(
       'ebelge', 'GET', r'^/efatura/dizaynayar$', 301, Access.read),
   BackendAccessRule(
       'ebelge', 'POST', r'^/efatura/addtenantlogo$', 301, Access.read),

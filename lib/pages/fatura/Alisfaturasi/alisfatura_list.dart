@@ -23,6 +23,7 @@ import '../../../helpers/stokhareket_couples.dart';
 import 'alisfatura_ekle_page.dart';
 import 'alisfatura_detay_page.dart';
 import 'fatura_tarama_page.dart';
+import 'gelen_faturalar_page.dart';
 
 class AlisFaturaList extends StatefulWidget {
   const AlisFaturaList({super.key});
@@ -126,6 +127,26 @@ class _AlisFaturaListState extends State<AlisFaturaList> {
           ? const YetkiHatasiWidget()
           : Column(
               children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: PermissionAction(
+                      modules: const [302],
+                      access: Access.read,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.inbox_outlined),
+                        label: const Text('Gelen Faturalar'),
+                        onPressed: () => Navigator.push(
+                          context,
+                          PermissionMaterialPageRoute(
+                            builder: (_) => const GelenFaturalarPage(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 _buildSearchBar(),
                 _buildSummaryBar(),
                 Expanded(

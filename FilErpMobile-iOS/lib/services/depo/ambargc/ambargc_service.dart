@@ -1,3 +1,4 @@
+import '../../auth/operation_visibility.dart';
 import 'dart:convert';
 import 'package:FilERP/services/auth/authorized_http.dart' as http;
 import '../../../config/api_config.dart';
@@ -17,9 +18,9 @@ class AmbargcService {
     if (res.statusCode != 200) throw Exception(parseApiError(res));
     final body = jsonDecode(utf8.decode(res.bodyBytes));
     final List list = body["Data"] ?? [];
-    return list
-        .where((e) => e != null)
-        .map((e) => AmbargcDto.fromJson(e as Map<String, dynamic>))
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(list.whereType<Map<String, dynamic>>())
+        .map((e) => AmbargcDto.fromJson(e))
         .toList();
   }
 

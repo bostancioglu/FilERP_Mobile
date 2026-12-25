@@ -1,22 +1,47 @@
+import 'package:FilERP/theme/erp_motion.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../helpers/barcode_read_feedback.dart';
+import '../helpers/barcode_reader_preferences.dart';
 import '../helpers/weighted_barcode_helper.dart';
 import '../helpers/ui_feedback.dart';
 import '../helpers/hata_sesi.dart';
 import '../models/entities/stok/stok_list_dto.dart';
+import '../models/entities/stok/stok_fiyat_dto.dart';
+import 'barcode_keyboard_field.dart';
 import 'barcode_scanner_sheet.dart';
 
 class QuickBarcodeLine {
   final String barcode;
   final StokListDto? stok;
   double quantity;
+  int scanCount;
+  double? unitPrice;
+  StokfiyatDto? priceLimits;
 
   QuickBarcodeLine({
     required this.barcode,
     required this.stok,
     required this.quantity,
+    this.scanCount = 1,
+  });
+}
+
+class QuickBarcodeSaleOptions {
+  final String currency;
+  final Future<double?> Function(StokListDto) loadPrice;
+  final StokfiyatDto? Function(StokListDto)? priceLimits;
+  final bool enforcePriceLimits;
+  final Future<Map<QuickBarcodeLine, String>> Function(List<QuickBarcodeLine>)
+      saveLines;
+
+  const QuickBarcodeSaleOptions({
+    required this.currency,
+    required this.loadPrice,
+    this.priceLimits,
+    this.enforcePriceLimits = false,
+    required this.saveLines,
   });
 }
 
@@ -34,14 +59,29 @@ Future<QuickBarcodeScanResult?> showQuickBarcodeScanSheet(
   BuildContext context, {
   required List<StokListDto> stoklar,
   String title = 'H\u0131zl\u0131 Barkod Okut',
+  QuickBarcodeSaleOptions? sale,
+  bool showScanCount = false,
+  List<String> initialBarcodes = const [],
+  ValueChanged<List<String>>? onBarcodesChanged,
   bool hataSesi = false, // eşleşmeyen barkod / hata olunca yüksek sesli uyarı
-}) {
+}) async {
+  final preferences = await BarcodeReaderPreferences.load();
+  if (!context.mounted) return null;
   return showModalBottomSheet<QuickBarcodeScanResult>(
     context: context,
     isScrollControlled: true,
+    enableDrag: sale == null,
+    isDismissible: sale == null,
     backgroundColor: Colors.transparent,
     builder: (_) => _QuickBarcodeScanSheet(
-        stoklar: stoklar, title: title, hataSesi: hataSesi),
+        stoklar: stoklar,
+        initialBarcodes:initialBarcodes,
+        onBarcodesChanged:onBarcodesChanged,
+        title: title,
+        hataSesi: hataSesi,
+        sale: sale,
+        showScanCount: showScanCount || sale != null,
+        preferences: preferences),
   );
 }
 
@@ -49,11 +89,21 @@ class _QuickBarcodeScanSheet extends StatefulWidget {
   final List<StokListDto> stoklar;
   final String title;
   final bool hataSesi;
+  final QuickBarcodeSaleOptions? sale;
+  final bool showScanCount;
+  final List<String> initialBarcodes;
+  final ValueChanged<List<String>>? onBarcodesChanged;
+  final BarcodeReaderPreferences preferences;
 
   const _QuickBarcodeScanSheet({
     required this.stoklar,
     required this.title,
     this.hataSesi = false,
+    this.sale,
+    required this.showScanCount,
+    required this.initialBarcodes,
+    this.onBarcodesChanged,
+    required this.preferences,
   });
 
   @override
@@ -67,71 +117,25 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
 
   final _barcodeCtrl = TextEditingController();
   final _focusNode = FocusNode();
-  final List<String> _barcodes = [];
-  late final Map<String, StokListDto> _barcodeIndex;
+  late final List<String> _barcodes = List.of(widget.initialBarcodes);
+  void _changeBarcodes(VoidCallback change) {
+    setState(change);
+    widget.onBarcodesChanged?.call(List.of(_barcodes));
+  }
+  BarcodeReaderPreferences get _preferences => widget.preferences;
+  bool _checking = false;
   bool _summaryMode = false;
   List<QuickBarcodeLine> _summaryLines = [];
-
-  // Hardware barkod okuyucu desteği
-  final StringBuffer _hwBuffer = StringBuffer();
-  DateTime? _hwLastKey;
-  static const _hwTimeout = Duration(milliseconds: 80);
-
-  @override
-  void initState() {
-    super.initState();
-    _barcodeIndex = _buildBarcodeIndex(widget.stoklar);
-    WeightedBarcodeHelper.ensureLoaded().then((_) {
-      if (mounted) setState(() {});
-    });
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _focusNode.requestFocus());
-    // LIFO sırası: bu handler parent sayfaların handler'ından önce çalışır
-    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
-  }
+  Map<QuickBarcodeLine, String> _errors = {};
+  bool _saving = false;
+  int _scanSerial = 0;
+  int _savedCount = 0;
 
   @override
   void dispose() {
-    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _barcodeCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
-  }
-
-  bool _handleHardwareKey(KeyEvent event) {
-    if (event is! KeyDownEvent) return false;
-    final now = DateTime.now();
-    if (_hwLastKey != null && now.difference(_hwLastKey!) > _hwTimeout) {
-      _hwBuffer.clear();
-    }
-    _hwLastKey = now;
-    final label = event.logicalKey.keyLabel;
-    if (label == 'Enter') {
-      final barcode = _hwBuffer.toString().trim();
-      _hwBuffer.clear();
-      if (barcode.isNotEmpty) {
-        Future.microtask(() => _addBarcode(barcode));
-      }
-      return true; // parent handler'a ulaşmasın
-    }
-    if (label.length == 1) {
-      _hwBuffer.write(label);
-      return true; // parent handler'a ulaşmasın
-    }
-    return false;
-  }
-
-  Map<String, StokListDto> _buildBarcodeIndex(List<StokListDto> stoklar) {
-    final map = <String, StokListDto>{};
-    for (final stok in stoklar) {
-      for (final barkod in stok.getBarkodListesi()) {
-        final key = _normalize(barkod);
-        if (key.isNotEmpty) {
-          map.putIfAbsent(key, () => stok);
-        }
-      }
-    }
-    return map;
   }
 
   String _normalize(String value) => value.trim().toLowerCase();
@@ -155,60 +159,93 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
     UiFeedback.showWarning(context, m);
   }
 
-  void _addBarcode(String value) {
+  void _addBarcode(String value, {bool clearInput = true}) {
     final barcode = value.trim();
-    if (barcode.isEmpty) {
-      return;
-    }
-    setState(() => _barcodes.insert(0, barcode));
-    if (widget.hataSesi) {
-      final w = WeightedBarcodeHelper.tryParse(barcode);
-      if (_barcodeIndex[_normalize(w?.stockBarcode ?? barcode)] == null) {
-        _uyari('Stok bulunamadı: $barcode');
-      }
-    }
-    _barcodeCtrl.clear();
-    _focusNode.requestFocus();
+    if (barcode.isEmpty || _summaryMode || _checking) return;
+    _changeBarcodes(() {
+      _scanSerial++;
+      _barcodes.insert(0, barcode);
+    });
+    if (clearInput) _barcodeCtrl.clear();
+    if (!_preferences.usesNativeInput) _focusNode.requestFocus();
+    BarcodeReadFeedback.play(enabled: _preferences.soundEnabled);
   }
 
   Future<void> _scanWithCamera() async {
     final barcode = await Navigator.push<String>(
       context,
-      PermissionMaterialPageRoute(builder: (_) => BarcodeScannerSheet()),
+      PermissionMaterialPageRoute(
+          builder: (_) => const BarcodeScannerSheet(
+              playFeedback: false, startWithCamera: true)),
     );
     if (barcode != null && mounted) {
       _addBarcode(barcode);
     }
   }
 
-  void _openSummary() {
+  Future<void> _openSummary() async {
+    if (_checking || _summaryMode) return;
+    _addBarcode(_barcodeCtrl.text);
     if (_barcodes.isEmpty) {
       _uyari('\u00d6nce barkod okutunuz!');
       return;
     }
 
+    setState(() => _checking = true);
+    FocusScope.of(context).unfocus();
+    try {
+      await WeightedBarcodeHelper.ensureLoaded();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _checking = false);
+        _uyari('Barkod ayarları okunamadı. Tekrar deneyiniz.');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final barcodeIndex = StockBarcodeIndex(widget.stoklar);
     final grouped = <String, QuickBarcodeLine>{};
     for (final barcode in _barcodes) {
-      final weighted = WeightedBarcodeHelper.tryParse(barcode);
-      final resolvedBarcode = weighted?.stockBarcode ?? barcode;
-      final key = _normalize(resolvedBarcode);
-      final quantity = weighted?.quantity ?? 1;
+      final match = barcodeIndex.match(barcode, allowPlainStockCode: true);
+      final key = _normalize(match.barcode);
+      final quantity = match.quantity ?? 1;
       final existing = grouped[key];
       if (existing != null) {
         existing.quantity += quantity;
+        existing.scanCount++;
       } else {
         grouped[key] = QuickBarcodeLine(
-          barcode: resolvedBarcode,
-          stok: _barcodeIndex[key],
+          barcode: match.barcode,
+          stok: match.stock,
           quantity: quantity,
         );
       }
     }
 
+    final lines = grouped.values.toList()
+      ..sort((a, b) => a.barcode.compareTo(b.barcode));
+    final sale = widget.sale;
+    if (sale != null) {
+      final prices = <int?, Future<double?>>{};
+      for (var i = 0; i < lines.length; i += 6) {
+        if (!mounted) return;
+        await Future.wait(lines.skip(i).take(6).map((line) async {
+          final stock = line.stok;
+          if (stock != null) {
+            line.unitPrice = await prices.putIfAbsent(stock.Id,
+                () => sale.loadPrice(stock).catchError((Object _) => null));
+            line.priceLimits = sale.priceLimits?.call(stock);
+          }
+        }));
+      }
+    }
+    if (!mounted) return;
     setState(() {
-      _summaryLines = grouped.values.toList()
-        ..sort((a, b) => a.barcode.compareTo(b.barcode));
+      _summaryLines = lines;
+      _errors = {};
       _summaryMode = true;
+      _checking = false;
     });
   }
 
@@ -224,43 +261,49 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
-    return Container(
-      decoration: BoxDecoration(
-        color: Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(16, 8, 16, bottom + 12),
-      child: DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.9,
-        minChildSize: 0.55,
-        maxChildSize: 0.95,
-        builder: (_, controller) => Column(
-          children: [
-            Container(
-              width: 42,
-              height: 4,
-              margin: EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: _scheme.outlineVariant,
-                borderRadius: BorderRadius.circular(2),
-              ),
+    return PopScope(
+        canPop: !_saving,
+        child: Container(
+          decoration: BoxDecoration(
+            color: _scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: EdgeInsets.fromLTRB(16, 8, 16, bottom + 12),
+          child: DraggableScrollableSheet(
+            shouldCloseOnMinExtent: widget.sale == null,
+            expand: false,
+            initialChildSize: 0.9,
+            minChildSize: 0.55,
+            maxChildSize: 0.95,
+            builder: (_, controller) => Column(
+              children: [
+                Container(
+                  width: 42,
+                  height: 4,
+                  margin: EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: _scheme.outlineVariant,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                _buildHeader(),
+                SizedBox(height: 10),
+                _buildInfoBar(),
+                if (_savedCount > 0)
+                  Text('$_savedCount kalem eklendi',
+                      style: TextStyle(color: _scheme.onSurface)),
+                SizedBox(height: 10),
+                Expanded(
+                  child: _summaryMode
+                      ? _buildSummaryList(controller)
+                      : _buildScanList(controller),
+                ),
+                SizedBox(height: 10),
+                _buildBottomActions(),
+              ],
             ),
-            _buildHeader(),
-            SizedBox(height: 10),
-            _buildInfoBar(),
-            SizedBox(height: 10),
-            Expanded(
-              child: _summaryMode
-                  ? _buildSummaryList(controller)
-                  : _buildScanList(controller),
-            ),
-            SizedBox(height: 10),
-            _buildBottomActions(),
-          ],
-        ),
-      ),
-    );
+          ),
+        ));
   }
 
   Widget _buildHeader() {
@@ -278,11 +321,12 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
           ),
         ),
         IconButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _saving ? null : () => Navigator.pop(context),
           icon: CircleAvatar(
             backgroundColor: _scheme.outlineVariant,
             radius: 15,
-            child: Icon(Icons.close_rounded, size: 18, color: Colors.black),
+            child:
+                Icon(Icons.close_rounded, size: 18, color: _scheme.onSurface),
           ),
         ),
       ],
@@ -334,27 +378,40 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
         Row(
           children: [
             Expanded(
-              child: TextField(
+              child: BarcodeKeyboardField(
+                key: ValueKey(_preferences.transport),
                 controller: _barcodeCtrl,
                 focusNode: _focusNode,
-                autofocus: true,
-                textInputAction: TextInputAction.done,
+                enabled: !_checking,
+                transport: _preferences.transport,
+                soundOnSubmit: false,
                 decoration: InputDecoration(
-                  hintText: 'Barkod',
-                  prefixIcon: Icon(Icons.barcode_reader),
+                  labelText: _barcodes.isEmpty ? null : 'Son okunan',
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  hintText: _barcodes.firstOrNull ?? 'Barkod',
+                  prefixIcon: const Icon(Icons.barcode_reader),
+                  suffixIcon: IconButton(
+                    tooltip: 'Barkodu ekle',
+                    onPressed:
+                        _checking ? null : () => _addBarcode(_barcodeCtrl.text),
+                    icon: const Icon(Icons.add_rounded),
+                  ),
                   isDense: true,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                onSubmitted: _addBarcode,
+                onSubmitted: (value) => _addBarcode(
+                  value,
+                  clearInput: !_preferences.usesNativeInput,
+                ),
               ),
             ),
             SizedBox(width: 8),
             _iconAction(
               Icons.qr_code_scanner_rounded,
               _accent,
-              _scanWithCamera,
+              _checking ? null : _scanWithCamera,
             ),
           ],
         ),
@@ -375,12 +432,12 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
                   itemCount: _barcodes.length,
                   itemBuilder: (_, index) {
                     final barcode = _barcodes[index];
-                    return _plainCard(
+                    final card = _plainCard(
                       child: Row(
                         children: [
                           CircleAvatar(
                             radius: 16,
-                            backgroundColor: _scheme.surface.withOpacity(0.08),
+                            backgroundColor: _scheme.surfaceContainerHigh,
                             child: Text(
                               '${_barcodes.length - index}',
                               style: TextStyle(
@@ -403,8 +460,10 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
                             ),
                           ),
                           IconButton(
-                            onPressed: () =>
-                                setState(() => _barcodes.removeAt(index)),
+                            onPressed: _checking
+                                ? null
+                                : () =>
+                                    _changeBarcodes(() => _barcodes.removeAt(index)),
                             icon: Icon(
                               Icons.delete_outline,
                               color: _scheme.error,
@@ -413,6 +472,9 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
                         ],
                       ),
                     );
+                    return index == 0
+                        ? ErpScanPulse(key: ValueKey(_scanSerial), child: card)
+                        : card;
                   },
                 ),
         ),
@@ -436,6 +498,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
       itemBuilder: (_, index) {
         final line = _summaryLines[index];
         final stok = line.stok;
+        if (widget.sale != null && stok != null) return _saleCard(line, stok);
         return _plainCard(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -476,7 +539,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
                     ),
                     SizedBox(height: 3),
                     Text(
-                      line.barcode,
+                      _barcodeLabel(line),
                       style: TextStyle(
                         fontFamily: 'Roboto',
                         fontSize: 12,
@@ -499,6 +562,90 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
     );
   }
 
+  String _barcodeLabel(QuickBarcodeLine line) => widget.showScanCount
+      ? '${line.barcode} · Adet: ${line.scanCount}'
+      : line.barcode;
+
+  Widget _saleCard(QuickBarcodeLine line, StokListDto stok) {
+    final error = _errors[line];
+    final priceRange = line.priceLimits?.fiyatSiniriMetni(widget.sale!.currency);
+
+    Widget field(String label, double? initial, ValueChanged<double?> change) =>
+        TextFormField(
+          key: ValueKey((line, label)),
+          initialValue: initial?.toString().replaceAll('.', ','),
+          enabled: !_saving,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: label,
+            isDense: true,
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (text) {
+            final value = double.tryParse(text.trim().replaceAll(',', '.'));
+            change(value != null && value.isFinite && value > 0 ? value : null);
+          },
+        );
+
+    return _plainCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(
+              child: Text('${stok.Kod ?? ''} - ${stok.Ad ?? ''}',
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            IconButton(
+              tooltip: 'Kalemi kaldır',
+              onPressed: _saving
+                  ? null
+                  : () => setState(() {
+                        _summaryLines.remove(line);
+                        _errors.remove(line);
+                      }),
+              icon: Icon(Icons.delete_outline, color: _scheme.error),
+            ),
+          ]),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              _barcodeLabel(line),
+              style: TextStyle(color: _scheme.onSurfaceVariant, fontSize: 12),
+            ),
+          ),
+          Row(children: [
+            Expanded(
+                child: field('Miktar', line.quantity,
+                    (value) => line.quantity = value ?? 0)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: field('Birim fiyat (${widget.sale!.currency})',
+                  line.unitPrice, (value) => line.unitPrice = value),
+            ),
+          ]),
+          if (priceRange?.isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(priceRange!, style: TextStyle(color: _scheme.onSurfaceVariant)),
+            ),
+          if (error != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _scheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(error,
+                  style: TextStyle(color: _scheme.onErrorContainer)),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _quantityStepper(int index, QuickBarcodeLine line) {
     return Container(
       height: 36,
@@ -509,7 +656,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          InkWell(
+          ErpPress(child: InkWell(
             onTap: () {
               if (line.quantity <= 1) {
                 return;
@@ -517,7 +664,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
               setState(() => line.quantity -= 1);
             },
             child: SizedBox(width: 30, child: Icon(Icons.remove, size: 16)),
-          ),
+          )),
           SizedBox(
             width: 64,
             child: TextFormField(
@@ -542,10 +689,10 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
               },
             ),
           ),
-          InkWell(
+          ErpPress(child: InkWell(
             onTap: () => setState(() => line.quantity += 1),
             child: SizedBox(width: 30, child: Icon(Icons.add, size: 16)),
-          ),
+          )),
         ],
       ),
     );
@@ -557,7 +704,12 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
         children: [
           Expanded(
             child: OutlinedButton.icon(
-              onPressed: () => setState(() => _summaryMode = false),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: _saving || _savedCount > 0
+                  ? null
+                  : () => setState(() => _summaryMode = false),
               icon: Icon(Icons.arrow_back_rounded),
               label: Text('Geri'),
             ),
@@ -566,18 +718,25 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
           Expanded(
             flex: 2,
             child: ElevatedButton.icon(
-              onPressed: _completeSummary,
+              onPressed: _saving ? null : _completeSummary,
               style: ElevatedButton.styleFrom(
-                backgroundColor: Color(0xFF2E7D32),
+                backgroundColor: _accent,
                 foregroundColor: _scheme.onPrimary,
-                padding: EdgeInsets.symmetric(vertical: 13),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
-              icon: Icon(Icons.check_circle_outline_rounded),
+              icon: _saving
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(Icons.check_circle_outline_rounded),
               label: Text(
-                'Tamam',
+                _saving
+                    ? 'Kaydediliyor'
+                    : widget.sale == null
+                        ? 'Tamam'
+                        : 'Kalemleri Ekle',
                 style: TextStyle(
                     fontFamily: 'Roboto', fontWeight: FontWeight.bold),
               ),
@@ -591,11 +750,11 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
       children: [
         Expanded(
           child: OutlinedButton(
-            onPressed: _barcodes.isEmpty
+            onPressed: _checking || _barcodes.isEmpty
                 ? null
-                : () => setState(() => _barcodes.clear()),
+                : () => _changeBarcodes(() => _barcodes.clear()),
             style: OutlinedButton.styleFrom(
-              padding: EdgeInsets.symmetric(vertical: 13),
+              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
@@ -605,9 +764,11 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
               children: [
                 Icon(Icons.cleaning_services_outlined, size: 16),
                 SizedBox(width: 5),
-                Text('Temizle',
-                    style: TextStyle(fontFamily: 'Roboto', fontSize: 13),
-                    overflow: TextOverflow.ellipsis),
+                Flexible(
+                  child: Text('Temizle',
+                      style: TextStyle(fontFamily: 'Roboto', fontSize: 13),
+                      overflow: TextOverflow.ellipsis),
+                ),
               ],
             ),
           ),
@@ -616,18 +777,18 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
         Expanded(
           flex: 2,
           child: ElevatedButton.icon(
-            onPressed: _openSummary,
+            onPressed: _checking ? null : _openSummary,
             style: ElevatedButton.styleFrom(
               backgroundColor: _accent,
               foregroundColor: _scheme.onPrimary,
-              padding: EdgeInsets.symmetric(vertical: 13),
+              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
             icon: Icon(Icons.summarize_outlined),
             label: Text(
-              'Kaydet',
+              _checking ? 'Kontrol ediliyor' : 'Kaydet',
               style:
                   TextStyle(fontFamily: 'Roboto', fontWeight: FontWeight.bold),
             ),
@@ -637,7 +798,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
     );
   }
 
-  void _completeSummary() {
+  Future<void> _completeSummary() async {
     if (_summaryLines.isEmpty) {
       _uyari('Eklenecek barkod yok!');
       return;
@@ -646,6 +807,45 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
       _uyari('Stok bulunamayan barkodlar\u0131 siliniz!');
       return;
     }
+    final sale = widget.sale;
+    if (sale != null) {
+      final invalid = <QuickBarcodeLine, String>{
+        for (final line in _summaryLines)
+          if (line.quantity <= 0)
+            line: 'Sıfırdan büyük bir miktar girin.'
+          else if (line.unitPrice == null)
+            line: 'Sıfırdan büyük bir birim fiyat girin.'
+          else if (line.priceLimits?.fiyatSiniriHatasi(line.unitPrice!, sale.currency)
+                  case final String error when sale.enforcePriceLimits)
+            line: error,
+      };
+      if (invalid.isNotEmpty) {
+        setState(() => _errors = invalid);
+        return;
+      }
+      FocusScope.of(context).unfocus();
+      setState(() {
+        _saving = true;
+        _errors = {};
+      });
+      final lines = List<QuickBarcodeLine>.of(_summaryLines);
+      Map<QuickBarcodeLine, String> errors;
+      try {
+        errors = await sale.saveLines(lines);
+      } catch (_) {
+        errors = {for (final line in lines) line: 'Kalem kaydedilemedi.'};
+      }
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _errors = errors;
+        _savedCount += lines.length - errors.length;
+        _summaryLines.removeWhere((line) => !errors.containsKey(line));
+      });
+      if (errors.isEmpty) Navigator.pop(context);
+      return;
+    }
+
     if (_summaryLines.any((line) => line.quantity <= 0)) {
       _uyari('Adetler s\u0131f\u0131rdan b\u00fcy\u00fck olmal\u0131!');
       return;
@@ -678,7 +878,7 @@ class _QuickBarcodeScanSheetState extends State<_QuickBarcodeScanSheet> {
     );
   }
 
-  Widget _iconAction(IconData icon, Color color, VoidCallback onTap) {
+  Widget _iconAction(IconData icon, Color color, VoidCallback? onTap) {
     return Container(
       decoration: BoxDecoration(
         color: _scheme.surface,

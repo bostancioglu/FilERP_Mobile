@@ -10,6 +10,8 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:FilERP/theme/app_theme.dart';
 import 'package:FilERP/services/cache/list_cache_service.dart';
+import 'package:FilERP/services/yazici/bluetooth_print_service.dart';
+import 'package:FilERP/services/yazici/yazici_sablon_service.dart';
 import 'package:FilERP/pages/rapor/plasiyer/plasiyer_ozeti_page.dart';
 import 'report_center_screens_test.dart' as previews;
 
@@ -47,6 +49,9 @@ void main() {
           addTearDown(tester.view.resetPhysicalSize);
           addTearDown(tester.view.resetDevicePixelRatio);
           addTearDown(tester.view.resetViewInsets);
+          final checkReceipt = locked &&
+              design == ErpDesign.values.first &&
+              brightness == Brightness.light;
           final key = GlobalKey();
           final requests = <http.Request>[];
           await http.runWithClient(() async {
@@ -80,7 +85,46 @@ void main() {
               await tester.pumpAndSettle();
               expect(find.text("PDF'e Aktar"), findsOneWidget);
               expect(find.text('Yazdır'), findsOneWidget);
-              Navigator.of(tester.element(find.text('Yazdır'))).pop();
+              if (checkReceipt) {
+                final printer = BluetoothPrintService.instance;
+                await printer.savePrinter('alpha', 'TSC Alpha');
+                await printer.setPrinterLanguage(BluetoothPrinterLanguage.tspl);
+                final profile = YaziciSablonService.instance;
+                await profile.setKagitEni(58);
+                await profile.setSatirGenisligi(24);
+
+                await tester.tap(find.text('Yazdır'));
+                await tester.pumpAndSettle();
+                final receipt = find.textContaining('G: 29 Ç:16 K:13');
+                expect(receipt, findsOneWidget);
+                expect(find.textContaining('ST01 Örnek Ürün'), findsOneWidget);
+                final rows = tester.widget<Text>(receipt).data!.split('\n');
+                expect(rows, contains('=' * 24));
+                expect(rows.every((row) => row.length <= 24), isTrue);
+
+                const channel = MethodChannel('groons.web.app/print');
+                final messenger = TestDefaultBinaryMessengerBinding
+                    .instance.defaultBinaryMessenger;
+                final commands = <String>[];
+                messenger.setMockMethodCallHandler(channel, (call) async {
+                  if (call.method == 'connectionstatus') return true;
+                  expect(call.method, 'writebytes');
+                  final command =
+                      latin1.decode(List<int>.from(call.arguments as List));
+                  commands.add(command);
+                  return false;
+                });
+                addTearDown(
+                    () => messenger.setMockMethodCallHandler(channel, null));
+                await tester.tap(find.text('Yazdır'));
+                await tester.pumpAndSettle();
+                expect(commands.single, startsWith('SIZE 58 mm,'));
+                expect(commands.single, isNot(contains('PRINT 1,1')));
+                expect(find.text('Tekrar Yazdır'), findsOneWidget);
+                Navigator.of(tester.element(receipt)).pop();
+              } else {
+                Navigator.of(tester.element(find.text('Yazdır'))).pop();
+              }
               await tester.pumpAndSettle();
               await tester.tap(find.text('Toplam Tahsilat'));
               await tester.pumpAndSettle();
@@ -185,7 +229,18 @@ void main() {
                       data = [
                         {'Id': 1, 'Kod': 'CR.001', 'Ad': 'Marmara Gıda'}
                       ];
-                    else if (path.contains('/Doviz'))
+                    else if (checkReceipt &&
+                        path.contains('VW_Stokbakiyesubedepo')) {
+                      data = [
+                        {
+                          'Kod': 'ST01',
+                          'Ad': 'Örnek Ürün',
+                          'Girismiktar': 29,
+                          'Cikismiktar': 16,
+                          'Bakiye': 13,
+                        }
+                      ];
+                    } else if (path.contains('/Doviz'))
                       data = [
                         {'Id': 1, 'Ad': 'Türk Lirası', 'Birim': 'TL'}
                       ];

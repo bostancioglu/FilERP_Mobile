@@ -1,7 +1,14 @@
+import 'package:FilERP/widgets/belge_no_alani.dart';
+import 'package:FilERP/theme/erp_motion.dart';
+import 'package:FilERP/widgets/erp_save_progress.dart';
+import 'package:FilERP/widgets/erp_form_field.dart';
 import '../../../widgets/document_tracking_sheet.dart';
 import '../../../models/entities/stok/document_tracking.dart';
 import '../../../widgets/document_extra_notes.dart';
 import '../../../widgets/fatura/fatura_genel_iskonto_sheet.dart';
+import '../../../helpers/barcode_read_feedback.dart';
+import '../../../helpers/terminal_barcode_keys.dart';
+import '../../../helpers/weighted_barcode_helper.dart';
 import '../../../helpers/irsaliye_hesap_helper.dart';
 import '../../../services/lojistik/surucu_service.dart';
 import '../../../services/lojistik/arac_service.dart';
@@ -47,6 +54,7 @@ import '../../../services/yonetim/kur_service.dart';
 import '../../../services/depo/depo_service.dart';
 import '../../../widgets/erp_selector.dart';
 import '../../../widgets/barcode_scanner_sheet.dart';
+import '../../../widgets/barcode_keyboard_field.dart';
 import '../../../widgets/quick_barcode_scan_sheet.dart';
 import '../../../helpers/lookups.dart';
 import '../../../helpers/stokhareket_couples.dart';
@@ -65,6 +73,7 @@ class AlisIrsaliyeEklePage extends StatefulWidget {
 
 class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
     with SingleTickerProviderStateMixin {
+  final _kaydetButonu = GlobalKey<ErpSaveButtonState>();
   // ─── Renkler ─────────────────────────────────────────────
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _primary => _scheme.onSurface;
@@ -128,7 +137,8 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 4, vsync: this);
+    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
+    _tabCtrl = TabController(length: 4, vsync: this, animationDuration: ErpMotion.tabDuration);
     _tabCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -173,31 +183,18 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
   }
 
   // ─── TERMİNAL BARKOD ────────────────────────────────────
-  final StringBuffer _barkodBuffer = StringBuffer();
-  DateTime? _sonTus;
-  static const _barkodTimeout = Duration(milliseconds: 80);
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    HardwareKeyboard.instance.addHandler(_terminalBarkodHandler);
-  }
+  final _terminalBarcodeKeys = TerminalBarcodeKeys();
 
   bool _terminalBarkodHandler(KeyEvent event) {
-    if (event is! KeyDownEvent) return false;
-    final now = DateTime.now();
-    if (_sonTus != null && now.difference(_sonTus!) > _barkodTimeout) {
-      _barkodBuffer.clear();
+    if (!mounted || ModalRoute.isCurrentOf(context) == false) {
+      _terminalBarcodeKeys.clear();
+      return false;
     }
-    _sonTus = now;
-    final karakter = event.character;
-    if (karakter != null && karakter.isNotEmpty) {
-      _barkodBuffer.write(karakter);
-    } else if (event.logicalKey == LogicalKeyboardKey.enter) {
-      final barkod = _barkodBuffer.toString().trim();
-      _barkodBuffer.clear();
-      _sonTus = null;
-      if (barkod.isNotEmpty) _barkodIleStokveBulKalemAc(barkod);
+    final scan = _terminalBarcodeKeys.capture(event);
+    final barkod = scan.barcode;
+    if (barkod != null) {
+      BarcodeReadFeedback.play();
+      _barkodIleStokveBulKalemAc(barkod);
     }
     return false;
   }
@@ -212,18 +209,9 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
   }
 
   Future<void> _barkodIleStokveBulKalemAc(String barkod) async {
-    StokListDto? bulunan;
-    for (final s in _stoklar) {
-      final barkodlar = s.getBarkodListesi();
-      if (barkodlar.any((b) => b.toLowerCase() == barkod.toLowerCase())) {
-        bulunan = s;
-        break;
-      }
-      if ((s.Kod ?? '').toLowerCase() == barkod.toLowerCase()) {
-        bulunan = s;
-        break;
-      }
-    }
+    final match = await StockBarcodeIndex.lookup(
+        _stoklar, barkod, allowPlainStockCode: true);
+    final bulunan = match.stock;
     if (bulunan == null) {
       if (mounted)
         UiFeedback.showWarning(context, 'Barkod bulunamadı: $barkod');
@@ -231,7 +219,9 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
     }
     if (!mounted) return;
     final oncekiKalem = IrsaliyehareketDto()
+      ..miktar = match.quantity
       ..stokid = bulunan.Id
+      ..paketadedi = 1
       ..stok = StokDto(Id: bulunan.Id, Kod: bulunan.Kod, Ad: bulunan.Ad);
     final k = await showIrsaliyeKalemForm(context,
         kalem: oncekiKalem,
@@ -822,6 +812,7 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
         final k = IrsaliyehareketDto()
           ..irsaliyeid = _yeniIrsaliyeId
           ..stokid = line.stok!.Id
+          ..paketadedi = line.scanCount
           ..stok =
               StokDto(Id: line.stok!.Id, Kod: line.stok!.Kod, Ad: line.stok!.Ad)
           ..miktar = miktar
@@ -886,9 +877,8 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
       builder: (ctx) => AlertDialog(
         title: const Text("Barkod Gir",
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        content: TextField(
+        content: BarcodeKeyboardField(
           controller: ctrl,
-          autofocus: true,
           decoration: const InputDecoration(
             hintText: "Barkod veya stok kodu...",
             border: OutlineInputBorder(),
@@ -1050,9 +1040,10 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
                   child: PermissionAction(
                       modules: [502],
                       access: Access.write,
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                            foregroundColor: _scheme.onSurfaceVariant,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: _scheme.tertiary,
+                            foregroundColor: _scheme.onTertiary,
                             padding: const EdgeInsets.symmetric(vertical: 14),
                             shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12)),
@@ -1077,18 +1068,30 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
   }
 
   Future<void> _kaydetTamamla() async {
-    await _kaydet(pop: false);
+    final progress = ErpSaveProgress(context,
+        success: 'Tamamlandı', button: _kaydetButonu);
+    if (!await _kaydet(pop: false, acik: progress)) {
+      progress.close();
+      return;
+    }
     if (!mounted) return;
     final id = _yeniIrsaliyeId;
-    if (id == null) return;
+    if (id == null) {
+      progress.close();
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       await _svc.alisBelgeDurumGuncelle(token, id, 1);
       if (!mounted) return;
+      await progress.finish(finalSave: true);
+      if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
-      if (mounted) UiFeedback.showError(context, "Tamamlama hatası: $e");
+      if (!mounted) return;
+      progress.close();
+      UiFeedback.showError(context, "Tamamlama hatası: $e");
     }
   }
 
@@ -1114,24 +1117,10 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
     Navigator.of(context).pop(true);
   }
 
-  Future<void> _kaydet({bool pop = true}) async {
-    showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const Center(
-                child: Card(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(20))),
-              child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 40, vertical: 32),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text("Kaydediliyor...",
-                        style: TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w500)),
-                  ])),
-            )));
+  /// [acik] verilirse kilit çağıranda kalır; başarıda kapatılmaz.
+  Future<bool> _kaydet({bool pop = true, ErpSaveProgress? acik}) async {
+    final progress =
+        acik ?? ErpSaveProgress(context, button: _kaydetButonu);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
@@ -1146,14 +1135,17 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
             await _svc.saveAlisSingle(token, _irsaliyeToDto(subeId));
       }
 
-      if (!mounted) return;
-      Navigator.of(context).pop();
+      if (!mounted) return false;
+      if (acik == null) await progress.finish(finalSave: pop);
+      if (!mounted) return false;
       UiFeedback.showUpdated(context, "Alış İrsaliyesi kaydedildi");
       if (pop) Navigator.of(context).pop(true);
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop();
+      if (!mounted) return false;
+      progress.close();
       UiFeedback.showError(context, "Kayıt hatası: $e");
+      return false;
     }
   }
 
@@ -1254,20 +1246,21 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 ErpEntryActions(
                     onAdd: _addKalem,
-                    onBarcode: _addHizliBarkodKalemler,
+                    onQuickBarcode: _addHizliBarkodKalemler,
                     onCamera: _kameraIleBarkodOku,
-                    onManual: _addDirekBarkodKalem),
+                    onEnterBarcode: _addDirekBarkodKalem),
                 if (_tabCtrl.index != 0) ...[
                   const SizedBox(height: 12),
                   PermissionAction(
                       modules: [502],
                       access: Access.write,
-                      child: FilledButton.icon(
+                      child: ErpSaveButton(key: _kaydetButonu,
+                          child: FilledButton.icon(
                           onPressed: _showKaydetDialog,
                           style: FilledButton.styleFrom(
                               minimumSize: const Size(double.infinity, 48)),
                           icon: const Icon(Icons.save_outlined),
-                          label: const Text('Kaydet'))),
+                          label: const Text('Kaydet')))),
                 ],
               ]),
             )),
@@ -1329,31 +1322,33 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
                         }))),
             const SizedBox(width: 8),
             Expanded(
-                flex: 3,
+                flex: 4,
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _inputLabel("Belge No"),
                       SizedBox(
-                          height: 45,
-                          child: TextFormField(
+                          height: 48,
+                          child: BelgeNoAlani(
+                              controller: _belgeNoCtrl,
+                              child: TextFormField(
                             controller: _belgeNoCtrl,
                             inputFormatters: [
                               LengthLimitingTextInputFormatter(9)
                             ],
-                            onChanged: (v) => _irsaliye.belgeno = v,
+                            onChanged: (v) => _irsaliye.belgeno = belgeNoTamamla(v),
                             style: const TextStyle(fontSize: 13),
                             decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 12),
+                                    horizontal: 7, vertical: 14),
                                 border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
+                                    borderRadius: BorderRadius.circular(13)),
                                 enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(13),
                                     borderSide: BorderSide(
                                         color: _scheme.outlineVariant))),
-                          )),
+                          ))),
                     ])),
           ]),
           const SizedBox(height: 10),
@@ -1915,17 +1910,15 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1)),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text(
-                  isDoviz
-                      ? "${NumberFormatHelper.format(genelToplam / kur)} $dovizSembol"
-                      : "${NumberFormatHelper.format(genelToplam)} ₺",
+                ErpTotal(isDoviz ? genelToplam / kur : genelToplam,
+                  (v) => "${NumberFormatHelper.format(v)} ${isDoviz ? dovizSembol : '₺'}",
                   style: const TextStyle(
                       color: Colors.white,
                       fontSize: 24,
                       fontWeight: FontWeight.w900),
                 ),
                 if (isDoviz)
-                  Text("${NumberFormatHelper.format(genelToplam)} ₺",
+                  ErpTotal(genelToplam, (v) => '${NumberFormatHelper.format(v)} ₺',
                       style: const TextStyle(
                           color: Colors.white60,
                           fontSize: 13,
@@ -2031,104 +2024,23 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
   // ─── KDV TOGGLE ──────────────────────────────────────────
   Widget _buildKdvToggle() {
     final kdvDahil = _irsaliye.kdvdahil ?? false;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel("KDV"),
-      Container(
-        height: 45,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: kdvDahil ? Colors.green.shade50 : Colors.orange.shade50,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-              color: kdvDahil ? Colors.green.shade300 : Colors.orange.shade300),
-        ),
-        child:
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(
-            kdvDahil ? "KDV Dahil" : "KDV Hariç",
-            style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color:
-                    kdvDahil ? Colors.green.shade700 : Colors.orange.shade700),
-          ),
-          SizedBox(
-              width: 38,
-              height: 32,
-              child: FittedBox(
-                child: Switch(
-                  value: kdvDahil,
-                  activeColor: Colors.green.shade600,
-                  inactiveThumbColor: Colors.orange.shade600,
-                  inactiveTrackColor: Colors.orange.shade200,
-                  onChanged: (v) => setState(() {
-                    _irsaliye.kdvdahil = v;
-                  }),
-                ),
-              )),
-        ]),
-      ),
-    ]);
+    return ErpVatSwitch(
+      included: kdvDahil,
+      onChanged: (value) => setState(() => _irsaliye.kdvdahil = value),
+    );
   }
 
   // ─── YARDIMCI WİDGET'LAR ─────────────────────────────────
   Widget _buildSectionCard({required List<Widget> children}) =>
-      ErpDesignStyle.modern(context)
-          ? ErpFormSection(children: children)
-          : Container(
-              padding: const EdgeInsets.all(12),
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                  color: _scheme.surface,
-                  border: Border.all(
-                      color: _scheme.outlineVariant.withValues(alpha: .45)),
-                  borderRadius: BorderRadius.circular(
-                      ErpDesignStyle.modern(context) ? 18 : 16),
-                  boxShadow: [
-                    BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.04),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3))
-                  ]),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: children),
-            );
+      ErpFormSection(children: children);
 
-  Widget _inputLabel(String label) => Padding(
-        padding: const EdgeInsets.only(left: 2, bottom: 4),
-        child: Text(label,
-            style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: _scheme.onSurfaceVariant)),
-      );
+  Widget _inputLabel(String label) => ErpFieldLabel(label);
 
   Widget _buildSelectorField(
       {required String label,
       required String value,
       required VoidCallback onTap}) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      InkWell(
-          onTap: onTap,
-          child: Container(
-              height: 45,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _scheme.outlineVariant)),
-              child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                        child: Text(value,
-                            style: const TextStyle(fontSize: 13),
-                            overflow: TextOverflow.ellipsis)),
-                    const Icon(Icons.chevron_right,
-                        size: 20, color: Colors.grey),
-                  ]))),
-    ]);
+    return ErpLookupField(label: label, value: value, onTap: onTap);
   }
 
   Widget _buildDropdown<T>(
@@ -2140,27 +2052,9 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
     final safeItems =
         items.where((e) => e.value != null && seen.add(e.value)).toList();
     final safeValue = safeItems.any((e) => e.value == value) ? value : null;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _inputLabel(label),
-      Container(
-        height: 45,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: _scheme.outlineVariant),
-        ),
-        child: DropdownButtonHideUnderline(
-            child: DropdownButton<T>(
-          value: safeValue,
-          items: safeItems,
-          onChanged: onChanged,
-          isExpanded: true,
-          isDense: true,
-          style: TextStyle(
-              fontFamily: 'Roboto', fontSize: 13, color: _scheme.onSurface),
-        )),
-      ),
-    ]);
+    return ErpChoiceField<T>(
+      label: label, value: safeValue, items: safeItems, onChanged: onChanged,
+    );
   }
 
   Widget _buildDateField(String label, TextEditingController ctrl,
@@ -2176,12 +2070,12 @@ class _AlisIrsaliyeEklePageState extends State<AlisIrsaliyeEklePage>
               lastDate: DateTime(2100));
           if (picked != null) onPicked(picked);
         },
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(13),
         child: Container(
           height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(13),
             border: Border.all(color: _scheme.outlineVariant),
             color: (ErpDesignStyle.modern(context) ||
                     _scheme.brightness == Brightness.dark)

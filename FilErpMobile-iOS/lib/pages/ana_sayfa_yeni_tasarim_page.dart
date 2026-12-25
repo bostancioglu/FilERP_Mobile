@@ -1,5 +1,13 @@
+import '../widgets/home_brand_icon.dart';
+import '../theme/erp_motion.dart';
+import 'package:FilERP/theme/home_motion.dart';
+import '../theme/theme_controller.dart';
+import '../widgets/workspace_home.dart';
+import '../models/entities/fatura/fatura_list_dto.dart';
+import '../models/entities/depo/dat_dto.dart';
 import '../widgets/admin_dashboard_button.dart';
-import 'package:FilERP/widgets/erp_dialog_action.dart';
+import '../widgets/home_shortcuts.dart';
+import '../widgets/home_summary_motion.dart';
 import 'package:FilERP/services/auth/menu_access.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/corporate_menu_icon.dart';
@@ -14,11 +22,16 @@ import '../services/fatura/fatura_service.dart';
 import '../services/irsaliye/irsaliye_service.dart';
 import '../services/offline/offline_service.dart';
 import '../services/rapor/rapor_api.dart';
+import '../services/rapor/tahsilat_rapor_service.dart';
+import '../services/auth/operation_visibility.dart';
+import '../services/finans/negotiable_collection_service.dart';
+import '../models/entities/finans/tahsilat/tahsilat_dto.dart';
 import '../services/siparis/siparis_service.dart';
 import 'rapor/ortak/rapor_modelleri.dart';
 
 /// FilERP Modern ana sayfası; modül işlemleri HomePage üzerinden açılır.
 class AnaSayfaYeniTasarimPage extends StatefulWidget {
+  final ErpDesign design;
   final String kullanici;
   final String firma;
   final String sube;
@@ -26,6 +39,7 @@ class AnaSayfaYeniTasarimPage extends StatefulWidget {
 
   const AnaSayfaYeniTasarimPage({
     super.key,
+    this.design = ErpDesign.modern,
     required this.kullanici,
     required this.firma,
     required this.sube,
@@ -53,8 +67,7 @@ class _Grup {
 class _Hizli {
   final String etiket;
   final IconData ikon;
-  final Color renk;
-  const _Hizli(this.etiket, this.ikon, this.renk);
+  const _Hizli(this.etiket, this.ikon);
 }
 
 /// Açık / koyu tema renkleri
@@ -86,7 +99,9 @@ const _gruplar = <_Grup>[
   ]),
   _Grup('Stok ve Depo', [
     _Modul('Stok', 'Stok kartları ve bakiye', 'stok', Color(0xFFF59E0B)),
-    _Modul('Depo', 'DAT ve araç yükleme', 'dat', Color(0xFF16A34A)),
+    _Modul(
+        'Stok Sayımı', 'Barkodla sayım ve farklar', 'stok', Color(0xFFF59E0B)),
+    _Modul('Depo', 'DAT ve araç transferleri', 'dat', Color(0xFF16A34A)),
     _Modul('Ambar G/Ç', 'Ambar giriş / çıkış', 'ambargc', Color(0xFFEA580C)),
   ]),
   _Grup('Finans ve Cari', [
@@ -100,18 +115,25 @@ const _gruplar = <_Grup>[
 ];
 
 const _hizliTanim = <String, _Hizli>{
-  'Fatura': _Hizli('Fatura', Icons.receipt_long_rounded, Color(0xFF2563EB)),
-  'Finans': _Hizli('Finans', Icons.payments_rounded, Color(0xFF0891B2)),
-  'Depo': _Hizli('Depo', Icons.local_shipping_rounded, Color(0xFF16A34A)),
-  'Raporlama':
-      _Hizli('Raporlar', Icons.person_pin_circle_rounded, Color(0xFF4F46E5)),
-  'Stok': _Hizli('Stok\nSorgu', Icons.inventory_2_rounded, Color(0xFFF59E0B)),
-  'Cari': _Hizli('Cari\nHesaplar', Icons.business_rounded, Color(0xFFDB2777)),
-  'İrsaliye':
-      _Hizli('İrsaliye', Icons.local_shipping_outlined, Color(0xFF0EA5A4)),
-  'Sipariş': _Hizli('Sipariş', Icons.assignment_rounded, Color(0xFF7C3AED)),
-  'Teklif': _Hizli('Teklif', Icons.request_quote_outlined, Color(0xFF3949AB)),
-  'Ambar G/Ç': _Hizli('Ambar\nG/Ç', Icons.warehouse_rounded, Color(0xFFEA580C)),
+  'Fatura': _Hizli('Fatura', Icons.receipt_long_rounded),
+  'Finans': _Hizli('Finans', Icons.payments_rounded),
+  'Tahsilat': _Hizli('Tahsilat', Icons.payments_outlined),
+  'Çek': _Hizli('Çek', Icons.receipt_outlined),
+  'Senet': _Hizli('Senet', Icons.description_outlined),
+  'Kasa': _Hizli('Kasa', Icons.account_balance_wallet_outlined),
+  'Banka': _Hizli('Banka', Icons.account_balance_outlined),
+  'Ödemeler': _Hizli('Ödemeler', Icons.price_check_outlined),
+  'Depo': _Hizli('Depo', Icons.local_shipping_rounded),
+  'Araç Yükle': _Hizli('Araç Yükle', Icons.local_shipping_rounded),
+  'Araç Boşalt': _Hizli('Araç Boşalt', Icons.move_to_inbox_outlined),
+  'Raporlama': _Hizli('Raporlar', Icons.person_pin_circle_rounded),
+  'Stok': _Hizli('Stok\nSorgu', Icons.inventory_2_rounded),
+  'Stok Sayımı': _Hizli('Stok Sayımı', Icons.fact_check_outlined),
+  'Cari': _Hizli('Cari\nHesaplar', Icons.business_rounded),
+  'İrsaliye': _Hizli('İrsaliye', Icons.local_shipping_outlined),
+  'Sipariş': _Hizli('Sipariş', Icons.assignment_rounded),
+  'Teklif': _Hizli('Teklif', Icons.request_quote_outlined),
+  'Ambar G/Ç': _Hizli('Ambar\nG/Ç', Icons.warehouse_rounded),
 };
 
 const _varsayilanHizli = ['Fatura', 'Finans', 'Depo', 'Raporlama'];
@@ -119,87 +141,16 @@ const _kullanimAnahtari = 'ana_sayfa_modul_kullanim';
 
 class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
   String _ara = '';
-  List<String>? _secilenHizli;
-  final _hizliScroll = ScrollController();
   String get _hizliAnahtari => 'modern_quick_access_v1_${widget.kullanici}';
 
   @override
   void dispose() {
     AuthorizationSession.instance.removeListener(_permissionsChanged);
-    _hizliScroll.dispose();
+    OperationVisibility.changes.removeListener(_permissionsChanged);
+    OfflineService.instance.pendingCount.removeListener(_reloadSummary);
+    OfflineService.instance.isOnline.removeListener(_reloadSummary);
+    OfflineService.instance.offlineMode.removeListener(_reloadSummary);
     super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant AnaSayfaYeniTasarimPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.kullanici != widget.kullanici) {
-      _secilenHizli = null;
-      _hizliYukle();
-    }
-  }
-
-  Future<void> _hizliYukle() async {
-    final key = _hizliAnahtari;
-    final prefs = await SharedPreferences.getInstance();
-    if (mounted && key == _hizliAnahtari) {
-      setState(() => _secilenHizli = prefs.getStringList(key));
-    }
-  }
-
-  Future<void> _hizliDuzenle() async {
-    final key = _hizliAnahtari;
-    final chosen = _hizliListe.toSet();
-    final available = _hizliTanim.keys
-        .where(
-            (ad) => widget.aksiyonlar.containsKey(ad) && MenuAccess.visible(ad))
-        .toList();
-    final result = await showDialog<List<String>>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-            builder: (ctx, update) => AlertDialog(
-                  title: const Text('Hızlı Erişim'),
-                  content: SizedBox(
-                      width: 360,
-                      child: SingleChildScrollView(
-                          child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final ad in available)
-                            CheckboxListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              secondary: CorporateMenuIcon(ad,
-                                  size: 26, fallback: _hizliTanim[ad]!.ikon),
-                              title: Text(ad),
-                              value: chosen.contains(ad),
-                              onChanged: (value) => update(() {
-                                value == true
-                                    ? chosen.add(ad)
-                                    : chosen.remove(ad);
-                              }),
-                            )
-                        ],
-                      ))),
-                  actions: [
-                    ErpDialogAction(
-                        secondary: true,
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Vazgeç')),
-                    FilledButton(
-                        onPressed: () => Navigator.pop(
-                            ctx, chosen.where(available.contains).toList()),
-                        style: FilledButton.styleFrom(
-                            backgroundColor: _indigo,
-                            foregroundColor: Colors.white),
-                        child: const Text('Kaydet'))
-                  ],
-                )));
-    if (result == null || !mounted || key != _hizliAnahtari) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(key, result);
-    if (mounted && key == _hizliAnahtari)
-      setState(() => _secilenHizli = result);
   }
 
   // Sık kullanılanlar
@@ -207,7 +158,15 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
 
   // Günün özeti (null = alınamadı)
   bool _ozetYukleniyor = true;
+  int _summaryRequest = 0;
   double? _satis, _tahsilat;
+  HomePeriod _donem = HomePeriod.day;
+  bool _donemYukleniyor = false;
+  // Bu oturumda alınmış dönem özetleri; yenileme ve yetki değişiminde boşalır.
+  final _donemOzetleri =
+      <HomePeriod, ({double satis, double tahsilat, List<double> trend})>{};
+  List<HomeActivity> _recent = const [];
+  List<double> _trend = const [];
 
   // Rozetler: modül adı → taslak belge sayısı
   final Map<String, int> _taslak = {};
@@ -217,8 +176,11 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
   @override
   void initState() {
     super.initState();
-    _hizliYukle();
     AuthorizationSession.instance.addListener(_permissionsChanged);
+    OperationVisibility.changes.addListener(_permissionsChanged);
+    OfflineService.instance.pendingCount.addListener(_reloadSummary);
+    OfflineService.instance.isOnline.addListener(_reloadSummary);
+    OfflineService.instance.offlineMode.addListener(_reloadSummary);
     _kullanimYukle();
     _verileriYukle();
   }
@@ -226,9 +188,14 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
   void _permissionsChanged() {
     if (!mounted) return;
     setState(() {
+      _ozetYukleniyor = true;
+      _donemYukleniyor = false;
+      _donemOzetleri.clear();
       _satis = null;
       _tahsilat = null;
       _taslak.clear();
+      _recent = const [];
+      _trend = const [];
     });
     _verileriYukle();
   }
@@ -251,26 +218,15 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
     await p.setString(_kullanimAnahtari, jsonEncode(_kullanim));
   }
 
-  /// En çok kullanılan 4 modül; eksikse varsayılanlarla tamamlanır.
-  List<String> get _hizliListe {
-    if (_secilenHizli != null) {
-      return _secilenHizli!
-          .where((ad) =>
-              _hizliTanim.containsKey(ad) &&
-              widget.aksiyonlar.containsKey(ad) &&
-              MenuAccess.visible(ad))
-          .toList();
-    }
-    final sirali = _kullanim.entries
-        .where((e) => _hizliTanim.containsKey(e.key))
-        .toList()
+  List<String> get _hizliVarsayilanlar {
+    final sirali = _kullanim.entries.where((e) => _hizliGorunur(e.key)).toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final liste = [for (final e in sirali.take(4)) e.key];
     for (final v in _varsayilanHizli) {
       if (liste.length >= 4) break;
-      if (!liste.contains(v)) liste.add(v);
+      if (_hizliGorunur(v) && !liste.contains(v)) liste.add(v);
     }
-    return liste.where(MenuAccess.visible).toList();
+    return liste;
   }
 
   void _git(String ad) {
@@ -289,7 +245,32 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
     }
   }
 
+  void _reloadSummary() {
+    if (mounted) _yenile();
+  }
+
+  Future<void> _yenile() {
+    _donemOzetleri.clear();
+    return _verileriYukle();
+  }
+
+  void _donemSec(HomePeriod donem) {
+    if (donem == _donem) return;
+    final hazir = _donemOzetleri[donem];
+    setState(() {
+      _donem = donem;
+      _donemYukleniyor = hazir == null;
+      // Önceki dönemin tutarı yeni dönemin altında gösterilmez.
+      _satis = hazir?.satis;
+      _tahsilat = hazir?.tahsilat;
+      if (hazir != null) _trend = hazir.trend;
+    });
+    if (hazir == null) _verileriYukle();
+  }
+
   Future<void> _verileriYukle() async {
+    final request = ++_summaryRequest;
+    final donem = _donem;
     final revision = AuthorizationSession.instance.revision;
     final p = await SharedPreferences.getInstance();
     final token = p.getString('token_final') ?? '';
@@ -297,52 +278,69 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
     if (revision != AuthorizationSession.instance.revision) return;
     final now = DateTime.now();
     final bugun = DateTime(now.year, now.month, now.day);
+    final baslangic = donem.start(now);
+    final yarin = DateTime(now.year, now.month, now.day + 1);
+    bool donemdeMi(DateTime? d) =>
+        d != null && !d.isBefore(baslangic) && d.isBefore(yarin);
     bool bugunMu(DateTime? d) =>
         d != null &&
         d.year == bugun.year &&
         d.month == bugun.month &&
         d.day == bugun.day;
 
+    const tahsilatRaporu = TahsilatRaporService();
+    final salespersonId = kp.kilitli ? kp.plasiyerid : null;
+    final access = AuthorizationSession.instance;
+    final offline = OfflineService.instance.useOfflineData;
+    final drafts = widget.design == ErpDesign.modern;
     final s = await Future.wait<Object?>([
       AuthorizationSession.instance.can(301, Access.read)
           ? _g(() => FaturaService().getSatisFaturaList(token))
           : Future.value(null),
-      AuthorizationSession.instance.can(501, Access.read)
+      drafts && !offline && access.can(501, Access.read)
           ? _g(() => IrsaliyeService().getList(token))
           : Future.value(null),
-      AuthorizationSession.instance.can(401, Access.read)
+      drafts && !offline && access.can(401, Access.read)
           ? _g(() => SiparisService().getSatisList(token))
           : Future.value(null),
-      AuthorizationSession.instance.can(801, Access.read)
+      widget.design != ErpDesign.pusula &&
+              !offline &&
+              access.can(801, Access.read)
           ? _g(() => DatService().getList(token))
           : Future.value(null),
-      AuthorizationSession.instance.can(5101, Access.read)
-          ? _g(() => RaporApi.post(
-                'VW_Finanskasahareket/Query',
-                RaporApi.filtre(
-                    tarih1: bugun,
-                    tarih2: bugun,
-                    plasiyerid: kp.kilitli ? kp.plasiyerid : null),
-              ))
+      (access.can(1025, Access.create) ||
+              access.any([1025, 6000, 6001, 201, 5101, 5103], Access.read) ||
+              NegotiableCollection.values.any((kind) =>
+                  access.can(kind.module, Access.read) ||
+                  access.can(kind.module, Access.create)))
+          ? _g(() => tahsilatRaporu.documents(token,
+              start: baslangic,
+              end: bugun,
+              salespersonId: salespersonId,
+              includeUnassigned: kp.kilitli))
+          : Future.value(null),
+      access.any([5031, 1003, 5101], Access.read)
+          ? _g(() => tahsilatRaporu.cashMovements(
+              start: baslangic, end: bugun, salespersonId: salespersonId))
           : Future.value(null),
     ]);
 
-    final faturalar = s[0] as List?;
+    final faturalar = s[0] as List<FaturaListDto>?;
     final irsaliyeler = s[1] as List?;
     final siparisler = s[2] as List?;
-    final datlar = s[3] as List?;
-    final kasa = s[4] as List<RaporKayit>?;
+    final datlar = s[3] as List<DatDto>?;
+    final tahsilatlar = s[4] as List<TahsilatDto>?;
+    final kasa = s[5] as List<RaporKayit>?;
 
-    // Satış: bugünkü tamamlanmış satış faturaları (liste yetkisi yoksa özet görünümünden)
+    // Satış: seçili dönemdeki tamamlanmış satış faturaları (liste yetkisi yoksa özet görünümünden)
     double? satis;
     if (faturalar != null) {
       satis = faturalar
-          .where((f) => f.belgedurum == 1 && bugunMu(f.tarih))
-          .fold<double>(
-              0, (t, f) => t + ((f.genelToplam as num?)?.toDouble() ?? 0));
-    } else if (AuthorizationSession.instance.can(5103, Access.read)) {
+          .where((f) => f.belgedurum == 1 && donemdeMi(f.tarih))
+          .fold<double>(0, (t, f) => t + (f.genelToplam ?? 0));
+    } else if (!offline && access.can(5103, Access.read)) {
       final v = await _g(() => RaporApi.post('VW_Faturairsaliyeicmali/Query',
-          RaporApi.filtre(tarih1: bugun, tarih2: bugun)));
+          RaporApi.filtre(tarih1: baslangic, tarih2: bugun)));
       if (v != null) {
         satis = v
             .where((r) => r.i('belgeturu') == 1)
@@ -350,12 +348,7 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
       }
     }
 
-    // Tahsilat: bugün kasaya giren tutar
-    double? tahsilat;
-    if (kasa != null) {
-      tahsilat = kasa.where((r) => r.i('giriscikis') == 1).fold<double>(0,
-          (t, r) => t + (r.d('tutar') != 0 ? r.d('tutar') : r.d('borctutar')));
-    }
+    final tahsilat = TahsilatRaporService.total(tahsilatlar, kasa);
 
     int taslak(List? l) =>
         l == null ? -1 : l.where((x) => x.belgedurum == 0).length;
@@ -366,11 +359,55 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
       'Depo': taslak(datlar)
     };
 
-    if (!mounted) return;
+    if (!mounted ||
+        request != _summaryRequest ||
+        revision != AuthorizationSession.instance.revision) return;
     setState(() {
-      if (revision != AuthorizationSession.instance.revision) return;
-      _satis = satis;
-      _tahsilat = tahsilat;
+      if (widget.design == ErpDesign.atlas) {
+        final sales = (faturalar ?? <FaturaListDto>[])
+            .where((f) => f.belgedurum == 1 && bugunMu(f.tarih))
+            .toList()
+          ..sort((a, b) => a.tarih!.compareTo(b.tarih!));
+        _recent = [
+          for (final f in sales)
+            HomeActivity(f.tarih!, 'Satış Faturası',
+                f.cari?.Ad ?? f.belgeserino ?? '', f.genelToplam),
+          if (access.can(1025, Access.read))
+            for (final t in tahsilatlar ?? <TahsilatDto>[])
+              if (bugunMu(t.Tarih))
+                HomeActivity(t.Tarih!, 'Tahsilat',
+                    t.CariAd ?? t.Belgeserino ?? '', t.Tahsilattutari),
+          for (final d in datlar ?? <DatDto>[])
+            if (bugunMu(d.tarih) && d.belgedurum == 1)
+              HomeActivity(
+                  d.tarih!,
+                  switch (AracTransferTuru.aciklamadan(d.aciklama)) {
+                    AracTransferTuru.yukleme => 'Araç Yükle',
+                    AracTransferTuru.bosaltma => 'Araç Boşalt',
+                    null => 'Depo',
+                  },
+                  d.belgeserino ?? '',
+                  null),
+        ]..sort((a, b) => b.date.compareTo(a.date));
+      }
+      final trend = widget.design != ErpDesign.atlas || faturalar == null
+          ? const <double>[]
+          : homeTrend(donem, now, [
+              for (final f in faturalar)
+                if (f.belgedurum == 1 && donemdeMi(f.tarih))
+                  (date: f.tarih!, amount: f.genelToplam ?? 0.0)
+            ]);
+      if (satis != null && tahsilat != null) {
+        _donemOzetleri[donem] =
+            (satis: satis, tahsilat: tahsilat, trend: trend);
+      }
+      // Yükleme sürerken hazır başka bir döneme geçilmiş olabilir.
+      if (donem == _donem) {
+        _satis = satis;
+        _tahsilat = tahsilat;
+        _trend = trend;
+        _donemYukleniyor = false;
+      }
       _ozetYukleniyor = false;
       _taslak
         ..clear()
@@ -380,7 +417,46 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
 
   // ── Görünüm ────────────────────────────────────────────────────────────────
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      HomeMotion(
+      loading: _ozetYukleniyor || _donemYukleniyor,
+      revision: _donem,
+      child: _home(context));
+
+  Widget _home(BuildContext context) {
+    if (widget.design.isWorkspace) {
+      final field = widget.design == ErpDesign.pusula;
+      return WorkspaceHome(
+        key: ValueKey(widget.design),
+        field: field,
+        user: widget.kullanici,
+        company: widget.firma,
+        branch: widget.sube,
+        actions: widget.aksiyonlar,
+        shortcuts: [
+          if (widget.aksiyonlar.containsKey('Satış Faturası') &&
+              MenuAccess.readable('Satış Faturası'))
+            HomeShortcut(
+                'Satış Faturası',
+                'Satış Faturası',
+                Icons.receipt_long_outlined,
+                widget.aksiyonlar['Satış Faturası']!),
+          for (final entry in _hizliTanim.entries)
+            if (_hizliGorunur(entry.key))
+              HomeShortcut(entry.key, entry.key, entry.value.ikon,
+                  widget.aksiyonlar[entry.key]!),
+        ],
+        sales: _satis,
+        collections: _tahsilat,
+        loading: _ozetYukleniyor,
+        summaryLoading: _donemYukleniyor,
+        period: _donem,
+        onPeriod: _donemSec,
+        trend: _trend,
+        recent: _recent,
+        refresh: _yenile,
+      );
+    }
     _t = _Renk.of(context);
     final q = _ara.trim().toLowerCase();
     final gruplar = [
@@ -397,42 +473,57 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
 
     return Scaffold(
       backgroundColor: _t.zemin,
-      bottomNavigationBar: _altCubuk(),
-      body: CustomScrollView(slivers: [
-        SliverToBoxAdapter(child: _ust(context)),
-        const SliverToBoxAdapter(child: Align(alignment: Alignment.centerRight, child: AdminDashboardButton())),
-        SliverToBoxAdapter(
-            child: q.isEmpty ? _gunOzeti() : const SizedBox.shrink()),
-        SliverToBoxAdapter(
-            child: q.isEmpty ? _hizliIslemler() : const SizedBox.shrink()),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-          sliver: SliverList(
-            delegate: SliverChildListDelegate([
-              for (final g in gruplar) _grupPaneli(g),
-              if (gruplar.isEmpty)
-                Padding(
-                    padding: const EdgeInsets.only(top: 60),
-                    child: Center(
-                        child: Text('Sonuç yok',
-                            style: TextStyle(color: _t.soluk)))),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => widget.aksiyonlar['Çıkış']?.call(),
-                icon: const CorporateMenuIcon('Çıkış', size: 22),
-                label: const Text('Çıkış Yap'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFEF4444),
-                  side: const BorderSide(color: Color(0xFFFCA5A5)),
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
+      bottomNavigationBar: HomeStage(.60, spring: true, child: _altCubuk()),
+      body: RefreshIndicator(
+        onRefresh: _yenile,
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+                child: HomeStage(.04, height: -20, child: _ust(context))),
+            const SliverToBoxAdapter(
+                child: Align(
+                    alignment: Alignment.centerRight,
+                    child: AdminDashboardButton())),
+            SliverToBoxAdapter(
+                child: q.isEmpty
+                    ? HomeStage(.16, scale: .93, child: _gunOzeti())
+                    : const SizedBox.shrink()),
+            SliverToBoxAdapter(
+                child: q.isEmpty ? _hizliIslemler() : const SizedBox.shrink()),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  if (q.isEmpty)
+                    _anaEkranKartlari()
+                  else
+                    for (final g in gruplar) _grupPaneli(g),
+                  if (q.isNotEmpty && gruplar.isEmpty)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 60),
+                        child: Center(
+                            child: Text('Sonuç yok',
+                                style: TextStyle(color: _t.soluk)))),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () => widget.aksiyonlar['Çıkış']?.call(),
+                    icon: const CorporateMenuIcon('Çıkış', size: 22),
+                    label: const Text('Çıkış Yap'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFEF4444),
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                ]),
               ),
-            ]),
-          ),
+            ),
+          ],
         ),
-      ]),
+      ),
     );
   }
 
@@ -446,28 +537,8 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
         ),
         child: Column(children: [
           Row(children: [
-            PopupMenuButton<String>(
-              tooltip: 'Hesap ve Ayarlar',
-              icon: const CorporateMenuIcon('Kullanıcı',
-                  size: 26, onColoredSurface: true),
-              onSelected: (value) => widget.aksiyonlar[value]?.call(),
-              itemBuilder: (_) => [
-                for (final title in ['Ayarlar', 'Yazıcı', 'Çıkış'])
-                  PopupMenuItem(
-                      value: title,
-                      child: Row(children: [
-                        CorporateMenuIcon(title, size: 24),
-                        const SizedBox(width: 10),
-                        Text(title)
-                      ]))
-              ],
-            ),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset('assets/images/logo_filerp.png',
-                  width: 30, height: 30, fit: BoxFit.cover),
-            ),
-            const SizedBox(width: 10),
+            const HomeBrandIcon(),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -495,6 +566,22 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
                                   size: 16, color: Colors.white70)
                             ]))),
                   ]),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Hesap ve Ayarlar',
+              icon: const CorporateMenuIcon('Kullanıcı',
+                  size: 26, onColoredSurface: true),
+              onSelected: (value) => widget.aksiyonlar[value]?.call(),
+              itemBuilder: (_) => [
+                for (final title in ['Ayarlar', 'Yazıcı', 'Çıkış'])
+                  PopupMenuItem(
+                      value: title,
+                      child: Row(children: [
+                        CorporateMenuIcon(title, size: 24),
+                        const SizedBox(width: 10),
+                        Text(title)
+                      ]))
+              ],
             ),
             IconButton(
               tooltip: 'Açık/Koyu Tema',
@@ -539,15 +626,27 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
         padding: const EdgeInsets.symmetric(vertical: 14),
         decoration: BoxDecoration(
             color: _t.kart, borderRadius: BorderRadius.circular(14)),
-        child: Row(children: [
-          _ozet('Satış', _satis, Icons.trending_up_rounded,
-              const Color(0xFF3B82F6)),
-          _ayrac(),
-          _ozet('Tahsilat', _tahsilat, Icons.payments_rounded,
-              const Color(0xFF22C55E)),
-          _ayrac(),
-          _ozet('Fark', acik, Icons.hourglass_bottom_rounded,
-              const Color(0xFFF59E0B)),
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: HomePeriodSwitch(
+                value: _donem,
+                onChanged: _donemSec,
+                foreground: _t.soluk,
+                track: _t.zemin,
+                pill: _indigo,
+                selectedForeground: Colors.white),
+          ),
+          Row(children: [
+            _ozet('Satış', _satis, Icons.trending_up_rounded,
+                const Color(0xFF3B82F6)),
+            _ayrac(),
+            _ozet('Tahsilat', _tahsilat, Icons.payments_rounded,
+                const Color(0xFF22C55E)),
+            _ayrac(),
+            _ozet('Fark', acik, Icons.hourglass_bottom_rounded,
+                const Color(0xFFF59E0B)),
+          ]),
         ]),
       ),
     );
@@ -565,7 +664,7 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
                     fontWeight: FontWeight.w600)),
           ]),
           const SizedBox(height: 4),
-          _ozetYukleniyor
+          _ozetYukleniyor || _donemYukleniyor
               ? const SizedBox(
                   height: 18,
                   width: 18,
@@ -576,107 +675,65 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Text(deger == null ? '—' : '${rapTutar(deger)} ₺',
-                          style: TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.4,
-                              color: _t.yazi)))),
+                      child: HomeDataReveal(
+                          child: Text(
+                              deger == null ? '—' : '${rapTutar(deger)} ₺',
+                              style: TextStyle(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.4,
+                                  color: _t.yazi))))),
         ]),
       );
 
   // ── Sık kullanılanlar (hızlı işlemler) ─────────────────────────────────────
+  bool _hizliGorunur(String id) =>
+      _hizliTanim.containsKey(id) &&
+      widget.aksiyonlar.containsKey(id) &&
+      MenuAccess.visible(id);
+
   Widget _hizliIslemler() => Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            Expanded(
-                child: Text('Hızlı Erişim',
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: _t.yazi))),
-            TextButton.icon(
-                key: const ValueKey('modern-quick-edit'),
-                onPressed: _hizliDuzenle,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Ekle / Düzenle'),
-                style:
-                    TextButton.styleFrom(visualDensity: VisualDensity.compact)),
-          ]),
-          const SizedBox(height: 4),
-          if (_hizliListe.isEmpty)
-            Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                    onPressed: _hizliDuzenle,
-                    icon: const Icon(Icons.add_rounded),
-                    label: const Text('Kart Ekle')))
-          else
-            LayoutBuilder(builder: (context, constraints) {
-              final count = constraints.maxWidth < 340 ? 3 : 4;
-              final width = (constraints.maxWidth - (count - 1) * 10) / count;
-              final height = 84.0 +
-                  (MediaQuery.textScalerOf(context).scale(12) - 12)
-                      .clamp(0.0, 30.0);
-              final items = _hizliListe;
-              return SizedBox(
-                  height: height + 12,
-                  child: Scrollbar(
-                    controller: _hizliScroll,
-                    thumbVisibility: true,
-                    child: ListView.separated(
-                      key: const ValueKey('modern-quick-list'),
-                      controller: _hizliScroll,
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.only(bottom: 10),
-                      itemCount: items.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 10),
-                      itemBuilder: (_, index) =>
-                          SizedBox(width: width, child: _hizli(items[index])),
-                    ),
-                  ));
-            }),
-        ]),
+        child: HomeShortcuts(
+          legacyKey: _hizliAnahtari,
+          defaults: _hizliVarsayilanlar,
+          editKey: const ValueKey('modern-quick-edit'),
+          gridKey: const ValueKey('modern-quick-list'),
+          actions: [
+            for (final entry in _hizliTanim.entries)
+              if (_hizliGorunur(entry.key))
+                HomeShortcut(entry.key, entry.value.etiket, entry.value.ikon,
+                    () => _git(entry.key)),
+          ],
+        ),
       );
 
-  Widget _hizli(String ad) {
-    final h = _hizliTanim[ad]!;
-    return Material(
-      color: _indigo,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => _git(ad),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            CorporateMenuIcon(ad, size: 30, onColoredSurface: true),
-            const SizedBox(height: 6),
-            Flexible(
-                child: SizedBox(
-                    height:
-                        MediaQuery.textScalerOf(context).scale(12) * 2.3 + 1,
-                    child: Text(h.etiket,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            height: 1.15,
-                            color: Colors.white)))),
-          ]),
-        ),
-      ),
+  Widget _anaEkranKartlari() {
+    final modules = {
+      for (final group in _gruplar)
+        for (final module in group.moduller) module.ad: module,
+    };
+    return HomeShortcuts.largeCards(
+      legacyKey: 'modern_home_cards_v1_${widget.kullanici}',
+      defaults: modules.keys.toList(),
+      editKey: const ValueKey('modern-large-cards-edit'),
+      gridKey: const ValueKey('modern-large-cards'),
+      actions: [
+        for (final entry in _hizliTanim.entries)
+          if (_hizliGorunur(entry.key))
+            HomeShortcut(
+                entry.key, entry.key, entry.value.ikon, () => _git(entry.key),
+                subtitle: modules[entry.key]?.alt ?? ''),
+      ],
     );
   }
 
   // ── Modül kutusu ───────────────────────────────────────────────────────────
   Widget _kart(_Modul m) => TweenAnimationBuilder<double>(
         tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 380),
+        duration: ErpMotion.reduced(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 380),
         curve: Curves.easeOutCubic,
         builder: (_, t, child) => Opacity(
             opacity: t,
@@ -766,7 +823,9 @@ class _AnaSayfaYeniTasarimPageState extends State<AnaSayfaYeniTasarimPage> {
 
   Widget _kartKabuk(_Modul m, Widget child) => TweenAnimationBuilder<double>(
         tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 380),
+        duration: ErpMotion.reduced(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 380),
         curve: Curves.easeOutCubic,
         builder: (_, t, c) => Opacity(
             opacity: t,

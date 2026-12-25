@@ -12,12 +12,14 @@ import '../../../models/entities/depo/depo_dto.dart';
 import '../../../models/entities/finans/banka/bankahesap_dto.dart';
 import '../../../models/entities/finans/kasa_islem/kasa_dto.dart';
 import '../../../models/entities/helper/doviz_dto.dart';
+import '../../../models/entities/proje/proje_dto.dart';
 import '../../../models/entities/stok/stok_list_dto.dart';
 import '../../../services/cari/cari_service.dart';
 import '../../../services/depo/depo_service.dart';
 import '../../../services/finans/bankahesap_service.dart';
 import '../../../services/finans/kasa_tanim_service.dart';
 import '../../../services/helper/doviz_service.dart';
+import '../../../services/proje/proje_service.dart';
 import '../../../services/rapor/rapor_tablo_aktar.dart';
 import '../../../services/stok/stok_service.dart';
 import '../../../widgets/erp_selector.dart';
@@ -59,6 +61,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
   List<CariDtoLite>? _cariler;
   List<StokListDto>? _stoklar;
   List<DepoDto>? _depolar;
+  List<ProjeDto>? _projeler;
   List<KasaDto>? _kasalar;
   List<BankahesapDto>? _bankalar;
   List<DovizDto>? _dovizler;
@@ -131,6 +134,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
     if (_f.cari != null) p.add('Cari: ${_f.cari!.Kod ?? ''}');
     if (_f.stok != null) p.add('Stok: ${_f.stok!.Kod ?? ''}');
     if (_f.depo != null) p.add('Depo: ${_f.depo!.kod ?? ''}');
+    if (_f.proje != null) p.add('Proje: ${_f.proje!.kod ?? ''}');
     if (_f.kasa != null) p.add('Kasa: ${_f.kasa!.Kod ?? ''}');
     if (_f.banka != null) p.add('Banka: ${_f.banka!.Kod ?? ''}');
     if (_f.doviz != null) p.add('Para birimi: ${_f.doviz!.Birim ?? ''}');
@@ -148,6 +152,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
       _f.cari != null ||
       _f.stok != null ||
       _f.depo != null ||
+      _f.proje != null ||
       _f.kasa != null ||
       _f.banka != null ||
       _f.doviz != null ||
@@ -296,6 +301,26 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
                 temizle: () => _f.depo = null,
               ));
               break;
+            case RaporFiltreTuru.proje:
+              alanlar.add(secici<ProjeDto>(
+                etiket: 'Proje',
+                ikon: Icons.work_outline_rounded,
+                deger: _f.proje,
+                yazi: (p) => '${p.kod ?? ''} - ${p.ad ?? ''}',
+                sec: () async {
+                  _projeler = await _yukle(
+                      _projeler, (tk) => ProjeService().getProjeList(tk));
+                  final s = await showErpSelector<ProjeDto>(
+                      context: context,
+                      title: 'Proje Seç',
+                      hintText: 'Proje adı veya kodu',
+                      items: _projeler!,
+                      itemText: (p) => '${p.kod ?? ''} - ${p.ad ?? ''}');
+                  if (s != null) setState(() => _f.proje = s);
+                },
+                temizle: () => _f.proje = null,
+              ));
+              break;
             case RaporFiltreTuru.kasa:
               alanlar.add(secici<KasaDto>(
                 etiket: 'Kasa',
@@ -421,6 +446,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
                         _f.cari = null;
                         _f.stok = null;
                         _f.depo = null;
+                        _f.proje = null;
                         _f.kasa = null;
                         _f.banka = null;
                         _f.doviz = null;

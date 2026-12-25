@@ -6,6 +6,15 @@ import 'stokozellik_dto.dart';
 import '../olcubirimi/olcubr_dto.dart';
 
 class StokDto {
+  StokfiyatDto? fiyatKaydi(int dovizId) {
+    final fiyatlar = Stokfiyat.where((fiyat) => fiyat.Dovizid == dovizId).toList()
+      ..sort((a, b) {
+        final sira = (a.Sira ?? 0).compareTo(b.Sira ?? 0);
+        return sira != 0 ? sira : (a.Id ?? 0).compareTo(b.Id ?? 0);
+      });
+    return fiyatlar.firstOrNull;
+  }
+
   double? multiplierFor(int? unitId) {
     if (unitId == null) return null;
     if (unitId == Temelolcubrid) return 1;

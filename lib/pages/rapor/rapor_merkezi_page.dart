@@ -94,6 +94,13 @@ class _RaporMerkeziPageState extends State<RaporMerkeziPage> {
           stokBakiyeTanim.ikon,
           stokBakiyeTanim.renk,
           (_) => _rapor(stokBakiyeTanim)),
+      _Girdi(
+          '13',
+          stokSayimFarkTanim.baslik,
+          stokSayimFarkTanim.aciklama,
+          stokSayimFarkTanim.ikon,
+          stokSayimFarkTanim.renk,
+          (_) => _rapor(stokSayimFarkTanim)),
     ]),
     _Grup('Fatura', [
       _Girdi(

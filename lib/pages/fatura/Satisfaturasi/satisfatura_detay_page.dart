@@ -8,6 +8,7 @@ import 'package:FilERP/services/ebelge/ebelge_service.dart';
 import 'package:FilERP/services/ebelge/portal_service.dart';
 import '../../../widgets/erp_page_style.dart';
 import '../../../theme/app_theme.dart';
+import '../../../theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,8 +28,8 @@ import '../../../services/stok/stok_service.dart';
 import '../../../helpers/belge_turu_couples.dart';
 import '../../finans/tahsilat/tahsilat_liste_page.dart';
 import '../../finans/tahsilat/tahsilat_ekle_page.dart';
-import '../../../services/yazici/bluetooth_print_service.dart';
-import '../../../services/yazici/yazici_sablon_service.dart';
+import '../../../helpers/satis_fatura_fis_helper.dart';
+import '../../../services/offline/offline_service.dart';
 import 'fatura_ekle_page.dart';
 
 class SatisFaturaDetayPage extends StatefulWidget {
@@ -113,8 +114,9 @@ class _SatisFaturaDetayPageState extends State<SatisFaturaDetayPage> {
       body: CustomScrollView(
         slivers: [
           _buildSliverAppBar(durumRenk, para),
-          SliverToBoxAdapter(child: _buildInfoCards()),
-          SliverToBoxAdapter(child: _buildKalemlerSection(para)),
+          SliverToBoxAdapter(child: ErpReveal(child: _buildInfoCards())),
+          SliverToBoxAdapter(
+              child: ErpReveal(order: 2, child: _buildKalemlerSection(para))),
           SliverToBoxAdapter(child: SizedBox(height: 180)),
         ],
       ),
@@ -482,6 +484,7 @@ class _SatisFaturaDetayPageState extends State<SatisFaturaDetayPage> {
     kopya.faturaid = k.faturaid;
     kopya.depoid = k.depoid;
     kopya.stokid = k.stokid;
+    kopya.paketadedi = k.paketadedi;
     kopya.olcubrid = k.olcubrid;
     kopya.projeid = k.projeid;
     kopya.miktar = k.miktar;
@@ -509,6 +512,9 @@ class _SatisFaturaDetayPageState extends State<SatisFaturaDetayPage> {
     final guncellendi = await showFaturaKalemForm(context,
         kalem: kopya,
         kdvDahil: fatura!.kdvdahil ?? true,
+        dovizId: fatura!.dovizid,
+        kur: fatura!.kur,
+        cacheForSales: true,
         stoklar: stoklarLoaded);
     if (guncellendi == null || !mounted) return;
 
@@ -862,59 +868,37 @@ class _SatisFaturaDetayPageState extends State<SatisFaturaDetayPage> {
   }
 
   Future<void> _yazdirFatura() async {
-    if (fatura == null) return;
+    final belge = fatura;
+    if (belge == null) return;
     try {
-      final svc = BluetoothPrintService.instance;
-      var connected = await svc.isConnected;
-      if (!connected) {
-        final mac = await svc.getSavedMac();
-        if (mac == null) {
-          if (mounted) {
-            UiFeedback.showError(context,
-                "Kayıtlı yazıcı yok. Ayarlar > Yazıcı Ayarları'ndan bir yazıcı seçin.");
-          }
-          return;
-        }
-        connected = await svc.connect(mac);
-        if (!connected) {
-          if (mounted) UiFeedback.showError(context, "Yazıcıya bağlanılamadı.");
-          return;
-        }
-      }
-
-      final fisKalemler = (fatura!.faturahareket ?? [])
-          .map((k) => FaturaFisKalem(
-                ad: k.stok?.Ad ?? '-',
-                miktar: k.miktar ?? 0,
-                birimFiyat: k.fiyat ?? 0,
-              ))
-          .toList();
-
-      final satirGen = await YaziciSablonService.instance.getSatirGenisligi();
       final prefs = await SharedPreferences.getInstance();
-      final kullaniciAdi = prefs.getString('kullanici_adi');
-
-      final bytes = svc.buildFaturaFisi(
-        belgeNo: fatura!.belgeserino ?? fatura!.belgeno ?? '-',
-        tarih: fatura!.tarih ?? DateTime.now(),
-        cariAd: fatura!.cari?.Ad ?? '-',
-        plasiyerAd: fatura!.plasiyer?.Adsoyad,
-        kalemler: fisKalemler,
-        araToplam: fatura!.aratoplam ?? 0,
-        kdvToplam: fatura!.kdvtoplam ?? 0,
-        genelToplam: fatura!.geneltoplam ?? 0,
-        satirGenisligi: satirGen,
-        kullaniciAdi: kullaniciAdi,
+      final token = prefs.getString('token_final') ?? '';
+      final offline = OfflineService.instance.useOfflineData;
+      final bakiye = await SatisFaturaFisHelper.eskiBakiye(
+        token,
+        belge.cariid,
+        offline: offline,
+        tamamlananBelgeId: belge.belgedurum == 1 ? _faturaId : null,
       );
-      final ok = await svc.printBytes(bytes);
+      final koli = await SatisFaturaFisHelper.koliAdetleri(_faturaId);
       if (!mounted) return;
-      if (ok) {
-        UiFeedback.showSuccess(context, "Fatura yazıcıya gönderildi.");
-      } else {
-        UiFeedback.showError(context, "Yazdırma başarısız.");
-      }
+      await SatisFaturaFisHelper.onizleVeYazdir(
+        context,
+        belgeNo: belge.belgeserino ?? belge.belgeno ?? '-',
+        tarih: belge.tarih ?? DateTime.now(),
+        cariAd: belge.cari?.Ad ?? '-',
+        plasiyerAd: belge.plasiyer?.Adsoyad,
+        kalemler: belge.faturahareket ?? [],
+        araToplam: belge.aratoplam ?? 0,
+        kdvToplam: belge.kdvtoplam ?? 0,
+        genelToplam: belge.geneltoplam ?? 0,
+        bakiye: bakiye,
+        token: token,
+        offline: offline,
+        kayitliKoli: koli,
+      );
     } catch (e) {
-      if (mounted) UiFeedback.showError(context, e.toString());
+      if (mounted) UiFeedback.showException(context, e);
     }
   }
 
@@ -1163,6 +1147,7 @@ class _SatisFaturaDetayPageState extends State<SatisFaturaDetayPage> {
         kopya.faturaid = k.faturaid;
         kopya.depoid = k.depoid;
         kopya.stokid = k.stokid;
+        kopya.paketadedi = k.paketadedi;
         kopya.olcubrid = k.olcubrid;
         kopya.projeid = k.projeid;
         kopya.referansid = k.referansid;

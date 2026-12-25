@@ -1,9 +1,10 @@
+import '../theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
 const _navy = Color(0xFF14213D);
 
-class ErpFormSection extends StatelessWidget {
+class ErpFormSection extends StatefulWidget {
   final List<Widget> children;
   final String? title;
   final IconData? icon;
@@ -15,47 +16,75 @@ class ErpFormSection extends StatelessWidget {
       this.icon,
       this.iconColor});
   @override
+  State<ErpFormSection> createState() => _ErpFormSectionState();
+}
+
+class _ErpFormSectionState extends State<ErpFormSection> {
+  bool focused = false;
+  String? get title => widget.title;
+  IconData? get icon => widget.icon;
+  Color? get iconColor => widget.iconColor;
+  List<Widget> get children => widget.children;
+  @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-          color: s.surface,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: s.outlineVariant.withValues(alpha: .7))),
-      child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (title?.isNotEmpty == true || icon != null) ...[
-              Row(children: [
-                if (icon != null) ...[
-                  Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                          color: (iconColor ?? s.primary).withValues(alpha: .1),
-                          borderRadius: BorderRadius.circular(8)),
-                      child:
-                          Icon(icon, size: 17, color: iconColor ?? s.primary)),
-                  const SizedBox(width: 9)
+    return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (value) {
+          if (mounted && value != focused) setState(() => focused = value);
+        },
+        child: AnimatedContainer(
+          duration:
+              ErpMotion.reduced(context) ? Duration.zero : ErpMotion.feedback,
+          margin: const EdgeInsets.only(bottom: 12),
+          padding:
+              EdgeInsets.all(MediaQuery.sizeOf(context).width < 360 ? 10 : 14),
+          decoration: BoxDecoration(
+              color: s.surface,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                    color: Colors.black.withValues(
+                        alpha: s.brightness == Brightness.dark ? .09 : .035),
+                    blurRadius: 16,
+                    offset: const Offset(0, 5))
+              ],
+              border: Border.all(
+                  color: focused
+                      ? s.primary.withValues(alpha: .38)
+                      : s.outlineVariant.withValues(alpha: .7))),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (title?.isNotEmpty == true || icon != null) ...[
+                  Row(children: [
+                    if (icon != null) ...[
+                      Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                              color: (iconColor ?? s.primary)
+                                  .withValues(alpha: .1),
+                              borderRadius: BorderRadius.circular(8)),
+                          child: Icon(icon,
+                              size: 17, color: iconColor ?? s.primary)),
+                      const SizedBox(width: 9)
+                    ],
+                    if (title?.isNotEmpty == true)
+                      Expanded(
+                          child: Text(title!,
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: s.onSurface))),
+                  ]),
+                  const SizedBox(height: 16),
                 ],
-                if (title?.isNotEmpty == true)
-                  Expanded(
-                      child: Text(title!,
-                          style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: s.onSurface))),
+                ...children,
               ]),
-              const SizedBox(height: 12),
-              Divider(color: s.outlineVariant),
-              const SizedBox(height: 12),
-            ],
-            ...children,
-          ]),
-    );
+        ));
   }
 }
 
@@ -300,7 +329,9 @@ class _ErpAdaptiveTabsState extends State<ErpAdaptiveTabs> {
       final target =
           (index * 114.0 - _scroll.position.viewportDimension / 2 + 57)
               .clamp(0.0, _scroll.position.maxScrollExtent);
-      if ((_scroll.offset - target).abs() > .5)
+      if (ErpMotion.reduced(context)) {
+        _scroll.jumpTo(target);
+      } else if ((_scroll.offset - target).abs() > .5)
         _scroll.animateTo(target,
             duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
     });
@@ -314,21 +345,24 @@ class _ErpAdaptiveTabsState extends State<ErpAdaptiveTabs> {
     final scheme = Theme.of(context).colorScheme;
     final scrollable = bar.isScrollable || bar.tabs.length > 4;
     return AnimatedBuilder(
-        animation: controller,
+        animation: Listenable.merge([controller, controller.animation!]),
         builder: (context, _) {
           if (scrollable) _reveal(controller.index);
+          final position = ErpMotion.reduced(context)
+              ? controller.index.toDouble()
+              : controller.animation!.value;
           Widget tile(int index) => Padding(
-                padding: EdgeInsets.only(
-                    right: index == bar.tabs.length - 1 ? 0 : 6),
+                padding: const EdgeInsets.symmetric(horizontal: 2),
                 child: Material(
-                  color: controller.index == index
-                      ? scheme.primary
-                      : const Color(0xFF24334F),
+                  color: Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                       onTap: () {
-                        controller.animateTo(index);
+                        controller.animateTo(index,
+                            duration: ErpMotion.reduced(context)
+                                ? Duration.zero
+                                : ErpMotion.page);
                         bar.onTap?.call(index);
                       },
                       child: SizedBox(
@@ -354,12 +388,30 @@ class _ErpAdaptiveTabsState extends State<ErpAdaptiveTabs> {
                           )))),
                 ),
               );
-          final row = Row(children: [
-            for (var i = 0; i < bar.tabs.length; i++)
-              if (scrollable)
-                SizedBox(width: 114, child: tile(i))
-              else
-                Expanded(child: tile(i)),
+          final count = bar.tabs.length;
+          final row = Stack(children: [
+            if (count > 0)
+              Positioned.fill(
+                child: FractionallySizedBox(
+                  alignment: AlignmentDirectional(
+                      count == 1 ? 0 : 2 * position / (count - 1) - 1, 0),
+                  widthFactor: 1 / count,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: DecoratedBox(
+                        decoration: BoxDecoration(
+                            color: scheme.primary,
+                            borderRadius: BorderRadius.circular(10))),
+                  ),
+                ),
+              ),
+            Row(children: [
+              for (var i = 0; i < count; i++)
+                if (scrollable)
+                  SizedBox(width: 114, child: tile(i))
+                else
+                  Expanded(child: tile(i)),
+            ]),
           ]);
           return Material(
               color: _navy,

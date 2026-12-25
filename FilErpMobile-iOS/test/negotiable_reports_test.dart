@@ -23,6 +23,7 @@ import 'package:FilERP/services/finans/vw_finanssenetalinan_service.dart';
 final records = [
   {
     'Cariad': 'Marmara Gıda Ltd. Şti.',
+    'Kayityapankulid': 17,
     'Cekno': 'CK202600001',
     'Senetno': 'SN202600001',
     'Bordrono': 'BR2026000000001',
@@ -37,6 +38,7 @@ final records = [
   },
   {
     'Cariad': 'Kuzey Market',
+    'Kayityapankulid': 17,
     'Cekno': 'CK202600002',
     'Senetno': 'SN202600002',
     'Bordrono': 'BR2026000000002',
@@ -120,7 +122,8 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({'token_final': 'preview'});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          SharedPreferences.setMockInitialValues({'token_final': 'fixture.$claims.signature'});
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);

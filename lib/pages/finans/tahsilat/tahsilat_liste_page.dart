@@ -6,6 +6,8 @@ import '../../../widgets/erp_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../services/finans/tahsilat_service.dart';
+import '../../../services/offline/offline_service.dart';
+import '../../../services/auth/operation_visibility.dart';
 import '../../../models/entities/finans/tahsilat/tahsilat_dto.dart';
 import '../../../helpers/response.dart';
 import '../../../helpers/ui_feedback.dart';
@@ -33,6 +35,11 @@ class TahsilatListePage extends StatefulWidget {
 class _TahsilatListePageState extends State<TahsilatListePage> {
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _background => Theme.of(context).scaffoldBackgroundColor;
+  final _offline = OfflineService.instance;
+  final _svc = TahsilatService();
+  Map<String, OfflineQueueItem> _queued = {};
+  int _loadGeneration = 0;
+  double _belgeTahsilatToplami = 0;
   List<TahsilatDto> _all = [];
   List<TahsilatDto> _filtered = [];
   bool _loading = true;
@@ -69,6 +76,9 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
   @override
   void initState() {
     super.initState();
+    _offline.isOnline.addListener(_reload);
+    _offline.offlineMode.addListener(_reload);
+    _offline.isSyncing.addListener(_onSyncChanged);
     _plasiyerBugunFiltresi().then((_) => _load());
   }
 
@@ -85,11 +95,26 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
 
   @override
   void dispose() {
+    _offline.isOnline.removeListener(_reload);
+    _offline.offlineMode.removeListener(_reload);
+    _offline.isSyncing.removeListener(_onSyncChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  void _reload() => _load();
+
+  void _onSyncChanged() {
+    if (!_offline.isSyncing.value) {
+      _load();
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _yetkiHatasi = false;
@@ -98,20 +123,36 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token_final') ?? '';
-      final data = widget.kaynakBelge != null
-          ? await TahsilatService()
-              .getAllByBelgeid(token, widget.kaynakBelge!.belgeId)
-          : await TahsilatService().getAll(token);
+      final documentId = widget.kaynakBelge?.belgeId;
+      final remote = await _svc.cachedList(token, documentId: documentId);
+      final visibility = await OperationVisibility.load(token);
+      final queued = _svc.queuedItems(documentId: documentId);
+      final data = [
+        ...remote.where((row) => !queued.containsKey(row.Id) &&
+            visibility.allowsOwner(row.Kayityapankulid)),
+        for (final entry in queued.entries)
+          if (entry.value.payload['update'] != true ||
+              visibility.allowsOwner(
+                OperationVisibility.ownerId(entry.value.payload['record'] as Map) ??
+                    remote.where((row) => row.Id == entry.key).firstOrNull?.Kayityapankulid,
+              ))
+            _svc.queuedRecord(entry.key, entry.value),
+      ];
       data.sort(
           (a, b) => (b.Tarih ?? DateTime(0)).compareTo(a.Tarih ?? DateTime(0)));
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _all = data;
+        _queued = queued;
+        _belgeTahsilatToplami = [
+          ...remote.where((row) => !queued.containsKey(row.Id)),
+          for (final entry in queued.entries) _svc.queuedRecord(entry.key, entry.value),
+        ].fold(0.0, (total, row) => total + (row.Tahsilattutari ?? 0));
         _loading = false;
       });
       _applyFilters();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       if (e is YetkiHatasi) {
         setState(() {
           _yetkiHatasi = true;
@@ -405,19 +446,35 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
         ),
       );
 
-  Future<void> _delete(TahsilatDto e) async {
+  Future<void> _delete(TahsilatDto e, OfflineQueueItem? item) async {
+    if (item == null && _offline.useOfflineData) {
+      UiFeedback.showError(context, 'Sunucudaki tahsilatı silmek için internet bağlantısı gerekli.');
+      return;
+    }
     final onay = await UiFeedback.confirm(context,
         title: 'Tahsilat Sil',
-        message:
-            'Bu tahsilat kaydı ve ilişkili kasa/banka ve cari hareketleri silinecek. Emin misiniz?',
+        message: item == null
+            ? 'Bu tahsilat kaydı ve ilişkili kasa/banka ve cari hareketleri silinecek. Emin misiniz?'
+            : item.payload['update'] == true
+                ? 'Cihazda bekleyen değişiklikler silinecek. Sunucudaki kayıt korunacak.'
+                : 'Cihazda bekleyen tahsilat silinecek.',
         confirmLabel: 'Sil',
         cancelLabel: 'Vazgeç',
         destructive: true);
     if (!onay || !mounted) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token_final') ?? '';
-      await TahsilatService().delete(token, e.Id!);
+      if (item != null) {
+        final current = _svc.queuedItems()[e.Id];
+        if (current == null || _offline.isSending(current)) {
+          if (mounted) _load();
+          return;
+        }
+        await _offline.deleteItem(current.localId);
+      } else {
+        final prefs = await SharedPreferences.getInstance();
+        final token = prefs.getString('token_final') ?? '';
+        await _svc.delete(token, e.Id!);
+      }
       if (!mounted) return;
       UiFeedback.showDeleted(context, 'Tahsilat silindi.');
       _load();
@@ -438,6 +495,11 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
               : _hataMesaji != null
                   ? _buildHataDurumu()
                   : Column(children: [
+                      if (_offline.useOfflineData)
+                        const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: Text('Çevrim dışı · Cihazdaki tahsilatlar gösteriliyor.'),
+                        ),
                       if (widget.kaynakBelge != null) _buildBakiyeKarti(),
                       _buildSearchBar(),
                       _buildOzetBar(),
@@ -470,7 +532,7 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
 
   Widget _buildBakiyeKarti() {
     final kaynak = widget.kaynakBelge!;
-    final yapilmis = _all.fold(0.0, (s, e) => s + (e.Tahsilattutari ?? 0));
+    final yapilmis = _belgeTahsilatToplami;
     final bakiye = kaynak.toplamTutar - yapilmis;
     final bakiyeRenk = bakiye > 0 ? _kGreen : _scheme.onSurfaceVariant;
     return Container(
@@ -842,11 +904,17 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
         e.Tip == 1 ? (e.KasaAd ?? 'Kasa') : (e.BankahesapAd ?? 'Banka');
     final fx =
         !['TL', 'TRY', '₺', ''].contains((e.DovizBirim ?? '').toUpperCase());
+    final item = _queued[e.Id];
+    final sending = item != null && _offline.isSending(item);
+    final uncertain = item?.payload['sendAttempted'] == true;
+    final access = item?.payload['update'] == false ? Access.create : Access.update;
+    final auth = AuthorizationSession.instance;
+    final canDelete = !sending &&
+        auth.can(1025, item == null ? Access.delete : access);
+    final canEdit = !sending && !uncertain && auth.can(1025, access);
     return ErpSwipeDelete(
       key: ValueKey('${e.Id ?? 'collection'}_$index'),
-      onDelete: !AuthorizationSession.instance.any([1025], Access.delete)
-          ? null
-          : () => _delete(e),
+      onDelete: canDelete ? () => _delete(e, item) : null,
       child: ErpFinanceCard(
         title: e.CariAd ?? 'Cari',
         icon: _tipIcon(e.Tip),
@@ -854,23 +922,44 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
           e.Tarih == null ? '-' : _dateFmt.format(e.Tarih!),
           TahsilattipiCouples.adByValue(e.Tip),
           target,
-          e.Belgeserino ?? ''
+          e.Belgeserino ?? '',
+          if (item != null)
+            sending ? 'Gönderiliyor' :
+              uncertain ? 'Sonuç doğrulanmalı' :
+              item.status == 'error' ? 'Gönderilemedi' : 'Gönderim bekliyor',
         ],
         amount: '${_moneyFmt.format(e.Tahsilattutari ?? 0)} ₺',
         amountColor: _kGreen,
         secondaryAmount: fx && (e.Doviztutar ?? 0) != 0
             ? '${_moneyFmt.format(e.Doviztutar)} ${e.DovizBirim}'
             : null,
-        onDelete: !AuthorizationSession.instance.any([1025], Access.delete)
-            ? null
-            : () => _delete(e),
-        onTap: () async {
-          await Navigator.push(
-              context,
-              PermissionMaterialPageRoute(
-                  builder: (_) => TahsilatEklePage(editTahsilat: e)));
-          if (mounted) _load();
-        },
+        onDelete: canDelete ? () => _delete(e, item) : null,
+        onTap: uncertain
+            ? () => UiFeedback.showError(context, TahsilatService.confirmationRequired)
+            : !canEdit
+                ? null
+                : () async {
+                    if (item != null &&
+                        !_offline.startDocumentEdit(TahsilatService.queueType, item.localId)) {
+                      _load();
+                      return;
+                    }
+                    try {
+                      await Navigator.push(
+                        context,
+                        PermissionMaterialPageRoute(
+                          builder: (_) => TahsilatEklePage(
+                            editTahsilat: e,
+                            queuedItem: item,
+                            kaynakBelge: widget.kaynakBelge,
+                          ),
+                        ),
+                      );
+                    } finally {
+                      if (item != null) _offline.endDocumentEdit(item.localId);
+                      if (mounted) _load();
+                    }
+                  },
       ),
     );
   }

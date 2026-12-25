@@ -1,3 +1,4 @@
+import '../auth/operation_visibility.dart';
 import 'dart:convert';
 import 'package:FilERP/services/auth/authorized_http.dart' as http;
 import '../../helpers/response.dart';
@@ -22,8 +23,9 @@ class BankahareketService {
     if (res.statusCode != 200) throw Exception(parseApiError(res));
     final body = jsonDecode(utf8.decode(res.bodyBytes));
     final List list = body['Data'] ?? [];
-    return list
-        .map((e) => BankahareketDto.fromJson(e as Map<String, dynamic>))
+    final visibility = await OperationVisibility.load(token);
+    return visibility.documents(list.whereType<Map<String, dynamic>>())
+        .map((e) => BankahareketDto.fromJson(e))
         .toList();
   }
 

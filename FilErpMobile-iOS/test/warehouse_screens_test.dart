@@ -61,6 +61,7 @@ final documents = List.generate(
     2,
     (i) => {
           'Id': 'doc-${i + 1}',
+          'Kayityapankulid': 17,
           'Subeid': 1,
           'Sube': branches[0],
           'Gidecegisubeid': 2,
@@ -85,6 +86,7 @@ final documents = List.generate(
         });
 final queued = OfflineQueueItem(
     localId: 'preview-transfer',
+    ownerScope: 'canli:fixture:admin:1:1',
     type: 'dat_full',
     createdAt: DateTime(2026, 10, 29),
     payload: {
@@ -129,6 +131,11 @@ void main() {
         (_) async => null);
     final box = await Hive.openBox<String>('offline_queue');
     await box.put(queued.localId, jsonEncode(queued.toJson()));
+    await box.put('preview-vehicle', jsonEncode({
+      ...queued.toJson(),
+      'localId': 'preview-vehicle',
+      'payload': {...queued.payload, 'aracYukleme': true},
+    }));
     await OfflineService.instance.init();
     for (final e in {
       'Roboto': 'assets/fonts/Roboto-Regular.ttf',
@@ -157,8 +164,10 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
+          OfflineService.instance.isOnline.value = true;
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
           SharedPreferences.setMockInitialValues(
-              {'token_final': 'preview', 'sube_id': 1});
+              {'token_final': 'fixture.$claims.signature', 'sube_id': 1});
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -200,7 +209,7 @@ void main() {
                   await tester.pumpAndSettle();
                 } else {
                   expect(find.byType(ErpTransferCard), findsNWidgets(3));
-                  expect(find.text('Gönderim Bekliyor'), findsOneWidget);
+                  expect(find.text('Gönderim bekliyor'), findsOneWidget);
                   await tester.tap(find.byTooltip('Transfer işlemleri').first);
                   await tester.pumpAndSettle();
                   expect(find.text('Şimdi Gönder'), findsOneWidget);
@@ -234,8 +243,9 @@ void main() {
                   await tester.tap(find.text('Kalemler').first);
                   await tester.pumpAndSettle();
                   expect(find.byType(ErpFinanceCard), findsOneWidget);
-                  await tester.tap(find.byType(ErpFinanceCard).first);
                   await tester.runAsync(() async {
+                    await tester.tap(find.byType(ErpFinanceCard).first);
+                    await tester.pump();
                     await Future<void>.delayed(
                         const Duration(milliseconds: 150));
                   });
@@ -262,13 +272,23 @@ void main() {
               expect(writes, 0);
               await tester.pump(const Duration(seconds: 5));
               await tester.pumpAndSettle();
+              if (screen.key == 'transfer_offline_edit') {
+                OfflineService.instance.isOnline.value = false;
+              }
               await tester.pumpWidget(const SizedBox.shrink());
               await tester.pumpAndSettle();
             },
                 () => MockClient((request) async {
                       if (request.method != 'GET') writes++;
+                      final url = request.url.path;
+                      final data = screen.key == 'vehicle_list' && url.endsWith('/Dat')
+                          ? [
+                              for (final document in documents)
+                                {...document, 'Aciklama': '[Araç Yükle]'}
+                            ]
+                          : fixture(url);
                       return http.Response(
-                          jsonEncode({'Data': fixture(request.url.path)}), 200,
+                          jsonEncode({'Data': data}), 200,
                           headers: {
                             'content-type': 'application/json; charset=utf-8'
                           });
@@ -318,7 +338,7 @@ Object fixture(String path) {
     ];
   if (path.contains('/Depo/')) return warehouses;
   if (path.contains('/Stok/AllWithoutAuth')) return [product];
-  if (RegExp(r'/Stok/(Full/)?1$').hasMatch(path))
+  if (RegExp(r'/Stok/(Full/|WithoutAuth/)?1$').hasMatch(path))
     return {
       ...product,
       'Temelolcubr': {'Id': 1, 'Kod': 'AD', 'Ad': 'Adet'}

@@ -91,44 +91,124 @@ class FaturaCreateDto {
   FaturaCreateDto({List<FaturaHareketCreateDto>? faturahareket})
       : faturahareket = faturahareket ?? [];
 
+  factory FaturaCreateDto.fromDraftJson(Map<String, dynamic> json) {
+    final f = FaturaCreateDto();
+    f.cariid = (json['cariid'] as num?)?.toInt();
+    f.cariadresid = (json['cariadresid'] as num?)?.toInt();
+    f.plasiyerid = (json['plasiyerid'] as num?)?.toInt();
+    f.dovizid = (json['dovizid'] as num?)?.toInt();
+    f.projeid = (json['projeid'] as num?)?.toInt();
+    f.subeid = (json['subeid'] as num?)?.toInt();
+    f.referansid = (json['referansid'] as num?)?.toInt();
+    f.belgeserino = json['belgeserino'] as String?;
+    f.belgeyil = (json['belgeyil'] as num?)?.toInt();
+    f.belgeseri = json['belgeseri'] as String?;
+    f.belgeno = json['belgeno'] as String?;
+    f.gibbelgeno = json['gibbelgeno'] as String?;
+    f.tarih = DateTime.tryParse(json['tarih'] as String? ?? '');
+    f.fiilitarih = DateTime.tryParse(json['fiilitarih'] as String? ?? '');
+    f.teslimtarihi = DateTime.tryParse(json['teslimtarihi'] as String? ?? '');
+    f.tahsilattarihi =
+        DateTime.tryParse(json['tahsilattarihi'] as String? ?? '');
+    f.vadetarihi = DateTime.tryParse(json['vadetarihi'] as String? ?? '');
+    f.vadegunu = (json['vadegunu'] as num?)?.toInt();
+    f.belgetipi = (json['belgetipi'] as num?)?.toInt();
+    f.ithalatihracattipi = (json['ithalatihracattipi'] as num?)?.toInt();
+    f.bformu = json['bformu'] as bool?;
+    f.odemesekli = (json['odemesekli'] as num?)?.toInt();
+    f.kdvdahil = json['kdvdahil'] as bool?;
+    f.doviztarih = DateTime.tryParse(json['doviztarih'] as String? ?? '');
+    f.kur = (json['kur'] as num?)?.toDouble();
+    f.belgeturu = (json['belgeturu'] as num?)?.toInt();
+    f.kayityeri = (json['kayityeri'] as num?)?.toInt();
+    f.geneliskontooran = (json['geneliskontooran'] as num?)?.toDouble();
+    f.geneliskontotutar = (json['geneliskontotutar'] as num?)?.toDouble();
+    f.dovizgeneliskontotutar =
+        (json['dovizgeneliskontotutar'] as num?)?.toDouble();
+    f.bruttutar = (json['bruttutar'] as num?)?.toDouble();
+    f.iskontotutar = (json['iskontotutar'] as num?)?.toDouble();
+    f.malfazlasitutar = (json['malfazlasitutar'] as num?)?.toDouble();
+    f.aratoplam = (json['aratoplam'] as num?)?.toDouble();
+    f.aratoplam2 = (json['aratoplam2'] as num?)?.toDouble();
+    f.kdv1matrah = (json['kdv1matrah'] as num?)?.toDouble();
+    f.kdv2matrah = (json['kdv2matrah'] as num?)?.toDouble();
+    f.kdv3matrah = (json['kdv3matrah'] as num?)?.toDouble();
+    f.kdv4matrah = (json['kdv4matrah'] as num?)?.toDouble();
+    f.kdv1tutar = (json['kdv1tutar'] as num?)?.toDouble();
+    f.kdv2tutar = (json['kdv2tutar'] as num?)?.toDouble();
+    f.kdv3tutar = (json['kdv3tutar'] as num?)?.toDouble();
+    f.kdv4tutar = (json['kdv4tutar'] as num?)?.toDouble();
+    f.kdvaratoplam = (json['kdvaratoplam'] as num?)?.toDouble();
+    f.tevkifatmatrah = (json['tevkifatmatrah'] as num?)?.toDouble();
+    f.tevkifattutar = (json['tevkifattutar'] as num?)?.toDouble();
+    f.kdvtoplam = (json['kdvtoplam'] as num?)?.toDouble();
+    f.geneltoplam = (json['geneltoplam'] as num?)?.toDouble();
+    f.doviztoplam = (json['doviztoplam'] as num?)?.toDouble();
+    f.ebelgetip = (json['ebelgetip'] as num?)?.toInt();
+    f.aciklama = json['aciklama'] as String?;
+    f.odemekodu = (json['odemekodu'] as num?)?.toInt();
+    f.odemenotu = json['odemenotu'] as String?;
+    f.aciklama1 = json['aciklama1'] as String?;
+    f.aciklama2 = json['aciklama2'] as String?;
+    f.aciklama3 = json['aciklama3'] as String?;
+    f.aciklama4 = json['aciklama4'] as String?;
+    f.aciklama5 = json['aciklama5'] as String?;
+    f.aciklama6 = json['aciklama6'] as String?;
+    f.aciklama7 = json['aciklama7'] as String?;
+    f.aciklama8 = json['aciklama8'] as String?;
+    f.aciklama9 = json['aciklama9'] as String?;
+    f.aciklama10 = json['aciklama10'] as String?;
+    f.aciklama11 = json['aciklama11'] as String?;
+    f.aciklama12 = json['aciklama12'] as String?;
+    f.aciklama13 = json['aciklama13'] as String?;
+    f.aciklama14 = json['aciklama14'] as String?;
+    f.aciklama15 = json['aciklama15'] as String?;
+    f.aciklama16 = json['aciklama16'] as String?;
+    f.aciklama17 = json['aciklama17'] as String?;
+    f.aciklama18 = json['aciklama18'] as String?;
+    f.aciklama19 = json['aciklama19'] as String?;
+    f.aciklama20 = json['aciklama20'] as String?;
+    return f;
+  }
+
   /// Mevcut faturayı düzenleme için forma yükler
   static FaturaCreateDto fromFaturaDto(dynamic dto) {
     final f = FaturaCreateDto();
-    f.cariid            = dto.cariid;
-    f.cariadresid       = dto.cariadresid;
-    f.plasiyerid        = dto.plasiyerid;
-    f.dovizid           = dto.dovizid;
-    f.projeid           = dto.projeid;
-    f.subeid            = dto.subeid;
-    f.referansid        = dto.referansid;
-    f.belgeyil          = dto.belgeyil;
-    f.belgeseri         = dto.belgeseri;
-    f.belgeno           = dto.belgeno;
-    f.gibbelgeno        = dto.gibbelgeno;
-    f.tarih             = dto.tarih;
-    f.fiilitarih        = dto.fiilitarih;
-    f.teslimtarihi      = dto.teslimtarihi;
-    f.tahsilattarihi    = dto.tahsilattarihi;
-    f.vadetarihi        = dto.vadetarihi;
-    f.vadegunu          = dto.vadegunu;
-    f.belgetipi         = dto.belgetipi;
+    f.cariid = dto.cariid;
+    f.cariadresid = dto.cariadresid;
+    f.plasiyerid = dto.plasiyerid;
+    f.dovizid = dto.dovizid;
+    f.projeid = dto.projeid;
+    f.subeid = dto.subeid;
+    f.referansid = dto.referansid;
+    f.belgeyil = dto.belgeyil;
+    f.belgeseri = dto.belgeseri;
+    f.belgeno = dto.belgeno;
+    f.gibbelgeno = dto.gibbelgeno;
+    f.tarih = dto.tarih;
+    f.fiilitarih = dto.fiilitarih;
+    f.teslimtarihi = dto.teslimtarihi;
+    f.tahsilattarihi = dto.tahsilattarihi;
+    f.vadetarihi = dto.vadetarihi;
+    f.vadegunu = dto.vadegunu;
+    f.belgetipi = dto.belgetipi;
     f.ithalatihracattipi = dto.ithalatihracattipi;
-    f.odemesekli        = dto.odemesekli;
-    f.kdvdahil          = dto.kdvdahil;
-    f.doviztarih        = dto.doviztarih;
-    f.kur               = dto.kur;
-    f.belgeturu         = dto.belgeturu;
-    f.geneliskontooran  = dto.geneliskontooran;
+    f.odemesekli = dto.odemesekli;
+    f.kdvdahil = dto.kdvdahil;
+    f.doviztarih = dto.doviztarih;
+    f.kur = dto.kur;
+    f.belgeturu = dto.belgeturu;
+    f.geneliskontooran = dto.geneliskontooran;
     f.geneliskontotutar = dto.geneliskontotutar;
     f.dovizgeneliskontotutar = dto.dovizgeneliskontotutar;
-    f.bruttutar         = dto.bruttutar;
-    f.iskontotutar      = dto.iskontotutar;
-    f.malfazlasitutar   = dto.malfazlasitutar;
-    f.aratoplam         = dto.aratoplam;
-    f.kdvtoplam         = dto.kdvtoplam;
-    f.geneltoplam       = dto.geneltoplam;
-    f.aciklama          = dto.aciklama;
-    f.kayityeri         = dto.kayityeri;
+    f.bruttutar = dto.bruttutar;
+    f.iskontotutar = dto.iskontotutar;
+    f.malfazlasitutar = dto.malfazlasitutar;
+    f.aratoplam = dto.aratoplam;
+    f.kdvtoplam = dto.kdvtoplam;
+    f.geneltoplam = dto.geneltoplam;
+    f.aciklama = dto.aciklama;
+    f.kayityeri = dto.kayityeri;
     return f;
   }
 
@@ -205,8 +285,7 @@ class FaturaCreateDto {
         "aciklama18": aciklama18,
         "aciklama19": aciklama19,
         "aciklama20": aciklama20,
-        "kayityeri" : 2,
-        "faturahareket":
-            faturahareket.map((e) => e.toJson()).toList(),
+        "kayityeri": 2,
+        "faturahareket": faturahareket.map((e) => e.toJson()).toList(),
       };
 }

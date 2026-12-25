@@ -559,6 +559,7 @@ class _IrsaliyeDetayPageState extends State<IrsaliyeDetayPage> {
         "projeid": guncellendi.projeid,
         "miktar": guncellendi.miktar,
         "miktar2": guncellendi.miktar2,
+        if (guncellendi.paketadedi != null) "paketadedi": guncellendi.paketadedi,
         "fiyat": guncellendi.fiyat ?? 0,
         "kdvorani": (guncellendi.kdvorani ?? 0) / 100,
         "tevkifatorani": guncellendi.tevkifatorani ?? 0,
@@ -1124,6 +1125,7 @@ class _IrsaliyeDetayPageState extends State<IrsaliyeDetayPage> {
 
       final fisKalemler = fatura!.irsaliyehareket
           .map((k) => IrsaliyeFisKalem(
+                koli: k.paketadedi,
                 ad: k.stok?.Ad ?? '-',
                 miktar: k.miktar ?? 0,
                 olcubr: k.olcubr?.Ad ?? '',
@@ -1135,6 +1137,7 @@ class _IrsaliyeDetayPageState extends State<IrsaliyeDetayPage> {
       final kullaniciAdi = prefs.getString('kullanici_adi');
 
       final bytes = svc.buildIrsaliyeFisi(
+        firmaAdi: await svc.getFisFirmaAdi(),
         belgeNo: fatura!.belgeserino ?? fatura!.belgeno ?? '-',
         tarih: fatura!.tarih ?? DateTime.now(),
         cariAd: fatura!.cari?.Ad ?? '-',

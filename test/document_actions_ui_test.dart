@@ -5,6 +5,7 @@ import 'package:FilERP/helpers/electronic_document_filter.dart';
 import 'package:FilERP/theme/app_theme.dart';
 import 'package:FilERP/theme/theme_controller.dart';
 import 'package:FilERP/widgets/document_action_ui.dart';
+import 'package:FilERP/widgets/erp_ui.dart';
 import 'package:FilERP/widgets/invoice_modern_ui.dart';
 import 'report_center_screens_test.dart' as previews;
 
@@ -27,6 +28,43 @@ void main() {
       expect(ElectronicDocumentFilter.matches(state, 3), state == 3);
     }
   });
+  testWidgets('entry actions have the same order with and without labels',
+      (tester) async {
+    const actions = [
+      ('Kalem ekle', Icons.add_shopping_cart_outlined),
+      ('Hızlı Barkod', Icons.barcode_reader),
+      ('Kamera', Icons.qr_code_scanner_rounded),
+      ('Barkod Gir', Icons.keyboard_alt_outlined),
+    ];
+    for (final iconOnly in [false, true]) {
+      final calls = <String>[];
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: ErpEntryActions(
+              iconOnly: iconOnly,
+              onAdd: () => calls.add('add'),
+              onQuickBarcode: () => calls.add('quick'),
+              onCamera: () => calls.add('camera'),
+              onEnterBarcode: () => calls.add('enter'),
+            ),
+          ),
+        ),
+      ));
+      double? previousX;
+      for (final (label, icon) in actions) {
+        final button = find.byTooltip(label);
+        final iconFinder = find.descendant(of: button, matching: find.byIcon(icon));
+        final x = tester.getCenter(iconFinder).dx;
+        if (previousX != null) expect(x, greaterThan(previousX));
+        previousX = x;
+        await tester.tap(button);
+      }
+      expect(calls, ['add', 'quick', 'camera', 'enter']);
+    }
+  });
+
   for (final design in ErpDesign.values) {
     for (final brightness in Brightness.values) {
       for (final portal in [true, false]) {
