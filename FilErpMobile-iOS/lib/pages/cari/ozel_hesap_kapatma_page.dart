@@ -11,6 +11,8 @@ import '../../helpers/number_format_helper.dart';
 import '../../helpers/response.dart';
 import '../../services/auth/authorization_session.dart';
 import '../../services/cari/ozel_hesap_kapatma_service.dart';
+import '../../models/entities/fatura/fatura_tarih_araligi.dart';
+import '../../widgets/document_filter_button.dart';
 import '../../widgets/erp_selector.dart';
 import '../../widgets/yetki_hatasi_widget.dart';
 
@@ -38,6 +40,7 @@ class _OzelHesapKapatmaPageState extends State<OzelHesapKapatmaPage> {
   final _tutar = TextEditingController();
   final _aciklama = TextEditingController();
   late Future<_KapatmaVerisi> _veri;
+  var _gecmisAraligi = FaturaTarihAraligi.sonUcAy();
   KapatmaHareketi? _borc, _alacak;
   bool _busy = false;
   String? _message;
@@ -239,9 +242,8 @@ class _OzelHesapKapatmaPageState extends State<OzelHesapKapatmaPage> {
   Widget build(BuildContext context) {
     final canCreate = AuthorizationSession.instance.can(208, Access.create);
     return DefaultTabController(
-      animationDuration: ErpMotion.reduced(context)
-                  ? Duration.zero
-                  : kTabScrollDuration,
+      animationDuration:
+          ErpMotion.reduced(context) ? Duration.zero : kTabScrollDuration,
       length: canCreate ? 2 : 1,
       child: Builder(builder: (tabContext) {
         final tabs = DefaultTabController.of(tabContext);
@@ -267,6 +269,19 @@ class _OzelHesapKapatmaPageState extends State<OzelHesapKapatmaPage> {
                 ListTile(
                   leading: const Icon(Icons.business_outlined),
                   title: Text(widget.cariAdi),
+                  trailing: ListenableBuilder(
+                    listenable: tabs,
+                    builder: (context, _) => tabs.index != 0 || _busy
+                        ? const SizedBox.shrink()
+                        : DocumentFilterButton(
+                            status: null,
+                            showStatus: false,
+                            dateRange: _gecmisAraligi,
+                            onApply: (selection) => setState(() {
+                              _gecmisAraligi = selection.dateRange!;
+                            }),
+                          ),
+                  ),
                 ),
                 if (_message != null)
                   Padding(
@@ -318,13 +333,21 @@ class _OzelHesapKapatmaPageState extends State<OzelHesapKapatmaPage> {
     if (data.gecmis.isEmpty) {
       return const Center(child: Text('Kapatma kaydı bulunamadı.'));
     }
+    final records = data.gecmis
+        .where((record) => _gecmisAraligi.kapsar(record.tarih))
+        .toList();
+    if (records.isEmpty) {
+      return const Center(
+          child: Text('Bu tarih aralığında kapatma kaydı yok.'));
+    }
+    final dateFormat = DateFormat('dd.MM.yyyy');
     final rows = {for (final row in data.hareketler) row.id: row};
     final canUndo = AuthorizationSession.instance.can(208, Access.delete);
     return ListView.builder(
       padding: const EdgeInsets.all(12),
-      itemCount: data.gecmis.length,
+      itemCount: records.length,
       itemBuilder: (context, index) {
-        final record = data.gecmis[index];
+        final record = records[index];
         final borc = rows[record.borcId];
         final alacak = rows[record.alacakId];
         final documents =
@@ -333,9 +356,17 @@ class _OzelHesapKapatmaPageState extends State<OzelHesapKapatmaPage> {
         return Card(
           child: ListTile(
             title: Text('${_money(record.tutarKurus)} TL'),
-            subtitle: Text(record.aciklama.isEmpty
-                ? documents
-                : '$documents\n${record.aciklama}'),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(record.tarih == null
+                    ? 'Tarih belirtilmemiş'
+                    : dateFormat.format(record.tarih!)),
+                Text(record.aciklama.isEmpty
+                    ? documents
+                    : '$documents\n${record.aciklama}'),
+              ],
+            ),
             trailing: canUndo && record.id?.isNotEmpty == true
                 ? IconButton(
                     tooltip: 'Geri Al',

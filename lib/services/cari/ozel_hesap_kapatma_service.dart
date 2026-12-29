@@ -37,9 +37,13 @@ class HesapKapatma {
   final String? id;
   final String borcId, alacakId, aciklama;
   final int tutarKurus;
+  final DateTime? tarih;
 
   HesapKapatma.fromJson(Map<String, dynamic> json)
       : id = json['Id'] as String?,
+        tarih = DateTime.tryParse(json['Kayittarihi']?.toString() ?? '')
+                ?.toLocal() ??
+            DateTime.tryParse(json['Islemtarihi']?.toString() ?? '')?.toLocal(),
         borcId = json['Borccarihareketid'] as String,
         alacakId = json['Alacakcarihareketid'] as String,
         aciklama = (json['Aciklama'] ?? '').toString(),

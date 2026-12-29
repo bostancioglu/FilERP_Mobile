@@ -1,3 +1,4 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -38,6 +39,7 @@ class _AmbargcListState extends State<AmbargcList> {
   //Map<int, String>  _subeMap = {};
 
   final _searchCtrl = TextEditingController();
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   int? _durumFilter; // null=tümü, 0=taslak, 1=onaylı
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
@@ -74,6 +76,7 @@ class _AmbargcListState extends State<AmbargcList> {
   List<AmbargcDto> get _filtered {
     final q = _searchCtrl.text.toLowerCase().trim();
     return _list.where((f) {
+      if (!_tarih.kapsar(f.tarih)) return false;
       final matchSearch = q.isEmpty ||
           (f.belgeserino ?? '').toLowerCase().contains(q) ||
           (f.aciklama ?? '').toLowerCase().contains(q);
@@ -89,13 +92,16 @@ class _AmbargcListState extends State<AmbargcList> {
 
   // ─── BUILD ───────────────────────────────────────────────
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: _durumFilter,
       onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
             _durumFilter = selection.status;
           }));
 
   @override
   Widget build(BuildContext context) {
+    final rows = _filtered;
     return Scaffold(
       backgroundColor: _surface,
       appBar: _buildAppBar(),
@@ -103,26 +109,26 @@ class _AmbargcListState extends State<AmbargcList> {
           ? const YetkiHatasiWidget()
           : Column(children: [
               _buildSearchBar(),
-              _buildSummaryBar(),
+              _buildSummaryBar(rows),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : RefreshIndicator(
                         onRefresh: _load,
                         color: _accent,
-                        child: _filtered.isEmpty
+                        child: rows.isEmpty
                             ? _buildEmpty()
                             : ListView.builder(
                                 padding:
                                     const EdgeInsets.fromLTRB(12, 4, 12, 100),
-                                itemCount: _filtered.length,
-                                itemBuilder: (_, i) => _buildCard(_filtered[i]),
+                                itemCount: rows.length,
+                                itemBuilder: (_, i) => _buildCard(rows[i]),
                               ),
                       ),
               ),
             ]),
       floatingActionButton: PermissionAction(
-          modules: [1301],
+          modules: const [1301],
           access: Access.create,
           child: FloatingActionButton.extended(
             onPressed: () async {
@@ -187,16 +193,16 @@ class _AmbargcListState extends State<AmbargcList> {
               enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none))));
-  Widget _buildSummaryBar() => Padding(
+  Widget _buildSummaryBar(List<AmbargcDto> rows) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(children: [
         Expanded(
-            child: Text('${_filtered.length} fiş',
+            child: Text('${rows.length} fiş',
                 style:
                     TextStyle(fontSize: 12, color: _scheme.onSurfaceVariant))),
         Expanded(
             child: Text(
-                '${NumberFormatHelper.format(_filtered.fold<double>(0, (s, f) => s + (f.geneltoplam ?? 0)))} ₺',
+                '${NumberFormatHelper.format(rows.fold<double>(0, (s, f) => s + (f.geneltoplam ?? 0)))} ₺',
                 textAlign: TextAlign.end,
                 style: const TextStyle(
                     fontSize: 13, fontWeight: FontWeight.w700))),
@@ -341,7 +347,7 @@ class _AmbargcListState extends State<AmbargcList> {
               const SizedBox(width: 12),
               Expanded(
                   child: PermissionAction(
-                      modules: [1301],
+                      modules: const [1301],
                       access: Access.create,
                       child: ElevatedButton(
                         onPressed: () => Navigator.pop(context, true),
@@ -436,7 +442,7 @@ class _AmbargcListState extends State<AmbargcList> {
               size: 64, color: _scheme.outlineVariant),
           const SizedBox(height: 12),
           Text(
-            _searchCtrl.text.isNotEmpty || _durumFilter != null
+            _list.isNotEmpty || _searchCtrl.text.isNotEmpty || _durumFilter != null
                 ? "Arama kriterlerine uygun kayıt bulunamadı"
                 : "Henüz kayıt yok",
             style: TextStyle(

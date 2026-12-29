@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/fatura_tarih_filtresi.dart';
 import '../../../widgets/erp_page_style.dart';
 import '../../../widgets/erp_ui.dart';
 import 'package:flutter/material.dart';
@@ -61,8 +63,9 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
   DepoDto? _seciliDepo;
   bool _depoKilitli =
       false; // plasiyer kullanıcı: depo kendi (araç) deposu, değiştirilemez
-  late DateTime _tarih1;
-  late DateTime _tarih2;
+  FaturaTarihAraligi _range = FaturaTarihAraligi.sonUcAy();
+  DateTime? get _tarih1 => _range.baslangic;
+  DateTime? get _tarih2 => _range.bitis;
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
   final _moneyFmt = NumberFormat('#,##0.00', 'tr_TR');
@@ -71,18 +74,9 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    // Varsayılan tarih aralığı günün tarihi; Stok Bakiye'den detay olarak açılırsa (stok hazır) ay başı → bugün
-    final bugun = DateTime(now.year, now.month, now.day);
-    _tarih1 =
-        widget.baslangicStok == null ? bugun : DateTime(now.year, now.month, 1);
-    _tarih2 = widget.baslangicStok == null ? bugun : now;
     _seciliStok = widget.baslangicStok;
     _seciliDepo = widget.baslangicDepo;
-    _loadLookups().then((_) async {
-      await _plasiyerVarsayilanlari();
-      if (widget.baslangicStok != null && mounted) _sorgula();
-    });
+    _loadLookups();
   }
 
   /// Plasiyer kullanıcıda: depo kendi (araç) deposu olarak seçili gelir ve değiştirilemez
@@ -94,6 +88,7 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
     final depoId = await PlasiyerDepoHelper.getId(
         prefs.getString("token_final") ?? "", kp.plasiyerid,
         kilitli: true, mevcutDepolar: _depolar);
+    if (!mounted) return;
     final depo = _depolar.where((d) => d.id == depoId).firstOrNull;
     setState(() {
       if (depo != null && widget.baslangicDepo == null) {
@@ -124,13 +119,14 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
         depolar = await DepoService().getAllBySubeId(token, subeId);
       } catch (_) {}
 
-      if (mounted)
-        setState(() {
-          _stoklar = stoklar;
-          _projeler = projeler;
-          _depolar = depolar;
-          _loading = false;
-        });
+      if (!mounted) return;
+      _stoklar = stoklar;
+      _projeler = projeler;
+      _depolar = depolar;
+      await _plasiyerVarsayilanlari();
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await _sorgula();
     } catch (e) {
       if (mounted) {
         setState(() => _loading = false);
@@ -140,7 +136,11 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
   }
 
   Future<void> _sorgula() async {
-    setState(() => _querying = true);
+    if (_querying || !mounted) return;
+    setState(() {
+      _querying = true;
+      _data = [];
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
@@ -172,7 +172,8 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
       _seciliStok,
       _seciliCari,
       _seciliProje,
-      _seciliDepo
+      _seciliDepo,
+      if (_tarih1 != null || _tarih2 != null) _range,
     ].where((f) => f != null).length;
 
     return Scaffold(
@@ -192,7 +193,7 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
             IconButton(
               icon: Icon(Icons.tune_rounded),
               tooltip: "Filtreler",
-              onPressed: _showFiltreSheet,
+              onPressed: _loading || _querying ? null : _showFiltreSheet,
             ),
             if (aktifFiltreAdet > 0)
               Positioned(
@@ -228,8 +229,9 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                           context, _filtered, _tarih1, _tarih2);
                     }
                   } catch (e) {
-                    if (mounted)
+                    if (context.mounted) {
                       UiFeedback.showError(context, 'Aktarım hatası: $e');
+                    }
                   }
                 },
                 itemBuilder: (_) => [
@@ -245,59 +247,13 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                         strokeWidth: 2, color: _scheme.primary))
                 : Icon(Icons.search_rounded),
             tooltip: "Sorgula",
-            onPressed: _querying ? null : _sorgula,
+            onPressed: _loading || _querying ? null : _sorgula,
           ),
         ],
       ),
       body: _loading
           ? Center(child: CircularProgressIndicator())
           : Column(children: [
-              // ── Tarih şeridi ──────────────────────────────
-              GestureDetector(
-                onTap: _showFiltreSheet,
-                child: Container(
-                  color: _scheme.surface,
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Row(children: [
-                    Icon(Icons.date_range_rounded,
-                        size: 15, color: _scheme.onSurfaceVariant),
-                    SizedBox(width: 6),
-                    Text(
-                        "${_dateFmt.format(_tarih1)}  -  ${_dateFmt.format(_tarih2)}",
-                        style: TextStyle(
-                            fontFamily: 'Roboto',
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: _scheme.onSurface)),
-                    Spacer(),
-                    if (aktifFiltreAdet > 0) ...[
-                      Container(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: _accent.withOpacity(0.3),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: _accent.withOpacity(0.6)),
-                        ),
-                        child: Text("$aktifFiltreAdet filtre aktif",
-                            style: TextStyle(
-                                fontFamily: 'Roboto',
-                                fontSize: 11,
-                                color: _scheme.onSurface,
-                                fontWeight: FontWeight.w600)),
-                      ),
-                    ] else
-                      Text("Filtre ekle",
-                          style: TextStyle(
-                              fontFamily: 'Roboto',
-                              fontSize: 11,
-                              color: _scheme.onSurfaceVariant)),
-                    SizedBox(width: 4),
-                    Icon(Icons.expand_more_rounded,
-                        size: 16, color: _scheme.onSurfaceVariant),
-                  ]),
-                ),
-              ),
               if (_data.isNotEmpty) _buildOzetBar(),
               Expanded(
                   child: _querying
@@ -309,25 +265,29 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
     );
   }
 
-  bool get _herhangiFiltre =>
-      _seciliStok != null ||
-      _seciliCari != null ||
-      _seciliProje != null ||
-      _seciliDepo != null;
-
   void _showFiltreSheet() {
+    var range = _range;
+    var stok = _seciliStok;
+    var cari = _seciliCari;
+    var proje = _seciliProje;
+    var depo = _seciliDepo;
     showModalBottomSheet(
+      useSafeArea: true,
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: _scheme.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (_) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Container(
-          decoration: BoxDecoration(
-            color: _scheme.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
+        builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
-              16, 0, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              16,
+              0,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom +
+                  MediaQuery.paddingOf(ctx).bottom +
+                  16),
           child: SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
             // Handle
@@ -345,46 +305,34 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                       fontFamily: 'Roboto',
                       fontSize: 18,
                       fontWeight: FontWeight.bold)),
-              if (_herhangiFiltre)
-                TextButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _seciliStok = null;
-                      _seciliCari = null;
-                      _seciliProje = null;
-                      if (!_depoKilitli) _seciliDepo = null;
-                    });
-                    setSheetState(() {});
-                  },
-                  icon: Icon(Icons.clear_all_rounded, size: 16),
-                  label: Text("Temizle",
-                      style: TextStyle(fontFamily: 'Roboto', fontSize: 13)),
-                  style: TextButton.styleFrom(
-                      foregroundColor: Colors.red.shade600),
-                ),
+              TextButton.icon(
+                onPressed: () => setSheetState(() {
+                  range = FaturaTarihAraligi.sonUcAy();
+                  stok = null;
+                  cari = null;
+                  proje = null;
+                  if (!_depoKilitli) depo = null;
+                }),
+                icon: Icon(Icons.clear_all_rounded, size: 16),
+                label: Text("Sıfırla",
+                    style: TextStyle(fontFamily: 'Roboto', fontSize: 13)),
+                style:
+                    TextButton.styleFrom(foregroundColor: Colors.red.shade600),
+              ),
             ]),
             Divider(),
             SizedBox(height: 8),
             // Tarih
-            Row(children: [
-              Expanded(
-                  child: _tarihSecici("Başlangıç", _tarih1, (d) {
-                setState(() => _tarih1 = d);
-                setSheetState(() {});
-              })),
-              SizedBox(width: 8),
-              Expanded(
-                  child: _tarihSecici("Bitiş", _tarih2, (d) {
-                setState(() => _tarih2 = d);
-                setSheetState(() {});
-              })),
-            ]),
+            FaturaTarihFiltresi(
+              range: range,
+              onChanged: (value) => setSheetState(() => range = value),
+            ),
             SizedBox(height: 12),
             // Stok
             _sheetSecici(
               label: "Stok",
-              value: _seciliStok != null
-                  ? "${_seciliStok!.Kod ?? ''} - ${_seciliStok!.Ad ?? ''}"
+              value: stok != null
+                  ? "${stok!.Kod ?? ''} - ${stok!.Ad ?? ''}"
                   : null,
               icon: Icons.inventory_2_outlined,
               onTap: () async {
@@ -396,15 +344,13 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                     itemText: (s) => "${s.Kod ?? ''} - ${s.Ad ?? ''}",
                     getBarcodes: (s) => s.getBarkodListesi(),
                     getUnit: (s) => s.TemelolcubrAd ?? '');
-                if (s != null) {
-                  setState(() => _seciliStok = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => stok = s);
                 }
               },
-              onClear: _seciliStok != null
+              onClear: stok != null
                   ? () {
-                      setState(() => _seciliStok = null);
-                      setSheetState(() {});
+                      setSheetState(() => stok = null);
                     }
                   : null,
             ),
@@ -412,8 +358,8 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
             // Cari
             _sheetSecici(
               label: "Cari",
-              value: _seciliCari != null
-                  ? "${_seciliCari!.Kod ?? ''} - ${_seciliCari!.Ad ?? ''}"
+              value: cari != null
+                  ? "${cari!.Kod ?? ''} - ${cari!.Ad ?? ''}"
                   : null,
               icon: Icons.business_outlined,
               onTap: () async {
@@ -424,21 +370,20 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                     _cariler = await CariService().getCariler(token);
                   } catch (_) {}
                 }
+                if (!ctx.mounted) return;
                 final s = await showErpSelector<CariDtoLite>(
-                    context: context,
+                    context: ctx,
                     title: "Cari Seç",
                     hintText: "Cari adı veya kodu",
                     items: _cariler,
                     itemText: (c) => "${c.Kod ?? ''} - ${c.Ad ?? ''}");
-                if (s != null) {
-                  setState(() => _seciliCari = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => cari = s);
                 }
               },
-              onClear: _seciliCari != null
+              onClear: cari != null
                   ? () {
-                      setState(() => _seciliCari = null);
-                      setSheetState(() {});
+                      setSheetState(() => cari = null);
                     }
                   : null,
             ),
@@ -446,7 +391,7 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
             // Proje
             _sheetSecici(
               label: "Proje",
-              value: _seciliProje?.kod,
+              value: proje?.kod,
               icon: Icons.folder_outlined,
               onTap: () async {
                 final s = await showErpSelector<ProjeDto>(
@@ -455,15 +400,13 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                     hintText: "Proje adı veya kodu",
                     items: _projeler,
                     itemText: (p) => "${p.kod ?? ''} - ${p.ad ?? ''}");
-                if (s != null) {
-                  setState(() => _seciliProje = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => proje = s);
                 }
               },
-              onClear: _seciliProje != null
+              onClear: proje != null
                   ? () {
-                      setState(() => _seciliProje = null);
-                      setSheetState(() {});
+                      setSheetState(() => proje = null);
                     }
                   : null,
             ),
@@ -471,9 +414,7 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
             // Depo
             _sheetSecici(
               label: _depoKilitli ? "Depo (plasiyer deposu)" : "Depo",
-              value: _seciliDepo != null
-                  ? (_seciliDepo!.kod ?? _seciliDepo!.ad)
-                  : null,
+              value: depo != null ? (depo!.kod ?? depo!.ad) : null,
               icon: Icons.warehouse_outlined,
               onTap: _depoKilitli
                   ? () {}
@@ -484,15 +425,13 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                           hintText: "Depo adı",
                           items: _depolar,
                           itemText: (d) => d.ad ?? '');
-                      if (s != null) {
-                        setState(() => _seciliDepo = s);
-                        setSheetState(() {});
+                      if (s != null && ctx.mounted) {
+                        setSheetState(() => depo = s);
                       }
                     },
-              onClear: (_seciliDepo != null && !_depoKilitli)
+              onClear: (depo != null && !_depoKilitli)
                   ? () {
-                      setState(() => _seciliDepo = null);
-                      setSheetState(() {});
+                      setSheetState(() => depo = null);
                     }
                   : null,
             ),
@@ -501,9 +440,14 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
             SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: _querying
+                  onPressed: !range.gecerli
                       ? null
                       : () {
+                          _range = range;
+                          _seciliStok = stok;
+                          _seciliCari = cari;
+                          _seciliProje = proje;
+                          _seciliDepo = depo;
                           Navigator.pop(ctx);
                           _sorgula();
                         },
@@ -514,7 +458,7 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12))),
                   icon: Icon(Icons.search_rounded, size: 20),
-                  label: Text("Sorgula",
+                  label: Text("Uygula",
                       style: TextStyle(
                           fontFamily: 'Roboto',
                           fontWeight: FontWeight.bold,
@@ -733,21 +677,12 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
         Icon(Icons.bar_chart_rounded, size: 64, color: _scheme.outlineVariant),
         SizedBox(height: 12),
-        Text("Henüz sorgu yapılmadı",
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                color: _scheme.onSurfaceVariant,
-                fontSize: 15,
-                fontWeight: FontWeight.w500)),
-        SizedBox(height: 8),
-        Text("${_dateFmt.format(_tarih1)} - ${_dateFmt.format(_tarih2)}",
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                color: _scheme.onSurfaceVariant,
-                fontSize: 13)),
+        Text("Seçilen filtrelere uygun hareket bulunamadı.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: _scheme.onSurfaceVariant, fontSize: 15)),
         SizedBox(height: 12),
         ElevatedButton.icon(
-          onPressed: _querying ? null : _sorgula,
+          onPressed: _loading || _querying ? null : _sorgula,
           style: ElevatedButton.styleFrom(
               backgroundColor: _primary,
               foregroundColor: _scheme.onPrimary,
@@ -760,75 +695,4 @@ class _StokHareketRaporuState extends State<StokHareketRaporu> {
                   TextStyle(fontFamily: 'Roboto', fontWeight: FontWeight.bold)),
         ),
       ]));
-
-  // ─── YARDIMCI WİDGETLER ──────────────────────────────────
-  Widget _tarihSecici(
-      String label, DateTime tarih, Function(DateTime) onChanged) {
-    return InkWell(
-      onTap: () async {
-        final d = await showDatePicker(
-            context: context,
-            initialDate: tarih,
-            firstDate: DateTime(2000),
-            lastDate: DateTime(2100));
-        if (d != null) onChanged(d);
-      },
-      child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: _scheme.outlineVariant),
-            color: _scheme.surfaceContainerLow),
-        child: Row(children: [
-          Icon(Icons.calendar_today_outlined,
-              size: 14, color: _primary.withOpacity(0.7)),
-          SizedBox(width: 6),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label,
-                style: TextStyle(
-                    fontFamily: 'Roboto',
-                    fontSize: 9,
-                    color: _scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600)),
-            Text(_dateFmt.format(tarih),
-                style: TextStyle(
-                    fontFamily: 'Roboto',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: _primary)),
-          ]),
-        ]),
-      ),
-    );
-  }
-
-  // Widget _seciciChip({required String label, String? value, required IconData icon,
-  //  required VoidCallback onTap, VoidCallback? onClear}) {
-  //   final selected = value != null;
-  //   return InkWell(
-  //     onTap: onTap,
-  //     child: Container(
-  //       padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-  //       decoration: BoxDecoration(
-  //         borderRadius: BorderRadius.circular(8),
-  //         border: Border.all(color: selected ? _primary.withOpacity(0.5) : _scheme.outlineVariant),
-  //         color: selected ? _primary.withOpacity(0.05) : _scheme.surfaceContainerLow,
-  //       ),
-  //       child: Row(children: [
-  //         Icon(icon, size: 14, color: selected ? _primary : _scheme.onSurfaceVariant),
-  //         SizedBox(width: 6),
-  //         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-  //           Text(label, style: TextStyle(fontFamily: 'Roboto', fontSize: 9, color: _scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
-  //           Text(selected ? value : "Tümü",
-  //               style: TextStyle(fontFamily: 'Roboto', fontSize: 12, fontWeight: FontWeight.w700,
-  //                   color: selected ? _primary : _scheme.onSurfaceVariant),
-  //               overflow: TextOverflow.ellipsis),
-  //         ])),
-  //         if (onClear != null)
-  //           GestureDetector(onTap: onClear,
-  //               child: Icon(Icons.close_rounded, size: 14, color: _scheme.onSurfaceVariant)),
-  //       ]),
-  //     ),
-  //   );
-  // }
 }

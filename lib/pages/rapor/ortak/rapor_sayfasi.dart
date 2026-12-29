@@ -1,4 +1,5 @@
 import '../../../theme/app_theme.dart';
+import '../../../widgets/fatura_tarih_filtresi.dart';
 import '../../../widgets/erp_page_style.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -128,8 +129,12 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
   String get _filtreOzeti {
     final p = <String>[];
     if (t.filtreler.contains(RaporFiltreTuru.tarih)) {
-      p.add(
-          '${_f.tarih1 != null ? rapTarih(_f.tarih1) : 'Başlangıç'} - ${_f.tarih2 != null ? rapTarih(_f.tarih2) : 'Bugün'}');
+      if (_f.tarih1 == null && _f.tarih2 == null) {
+        p.add('Tüm tarihler');
+      } else {
+        p.add(
+            '${_f.tarih1 != null ? rapTarih(_f.tarih1) : 'Başlangıç'} - ${_f.tarih2 != null ? rapTarih(_f.tarih2) : 'Sınırsız'}');
+      }
     }
     if (_f.cari != null) p.add('Cari: ${_f.cari!.Kod ?? ''}');
     if (_f.stok != null) p.add('Stok: ${_f.stok!.Kod ?? ''}');
@@ -149,14 +154,17 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
   }
 
   bool get _filtreVar =>
-      _f.cari != null ||
-      _f.stok != null ||
-      _f.depo != null ||
-      _f.proje != null ||
-      _f.kasa != null ||
-      _f.banka != null ||
-      _f.doviz != null ||
-      (_f.belgeno ?? '').isNotEmpty;
+      _f.tarih1 != null || _f.tarih2 != null || _secimVar(_f);
+
+  bool _secimVar(RaporFiltre f) =>
+      f.cari != null ||
+      f.stok != null ||
+      f.depo != null ||
+      f.proje != null ||
+      f.kasa != null ||
+      f.banka != null ||
+      f.doviz != null ||
+      (f.belgeno ?? '').isNotEmpty;
 
   // ── Lookups ───────────────────────────────────────────────────────────────────
   Future<List<T>> _yukle<T>(
@@ -170,26 +178,35 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
     }
   }
 
-  Future<void> _tarihSec(bool baslangic, void Function() yenile) async {
-    final mevcut = (baslangic ? _f.tarih1 : _f.tarih2) ?? DateTime.now();
+  Future<void> _tarihSec(
+      RaporFiltre taslak, bool baslangic, void Function() yenile) async {
+    final mevcut =
+        (baslangic ? taslak.tarih1 : taslak.tarih2) ?? DateTime.now();
     final d = await showDatePicker(
         context: context,
         initialDate: mevcut,
         firstDate: DateTime(2000),
         lastDate: DateTime(2100));
     if (d == null) return;
-    setState(() => baslangic ? _f.tarih1 = d : _f.tarih2 = d);
+    setState(() => baslangic ? taslak.tarih1 = d : taslak.tarih2 = d);
     yenile();
   }
 
   // ── Filtre sayfası ────────────────────────────────────────────────────────────
   void _filtreSayfasi() {
+    var taslak = _f.kopyala();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: _scheme.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      useSafeArea: true,
+      showDragHandle: false,
       builder: (_) => StatefulBuilder(builder: (ctx, yenile) {
-        void y() => yenile(() {});
+        void y() {
+          if (ctx.mounted) yenile(() {});
+        }
 
         Widget secici<T>({
           required String etiket,
@@ -207,7 +224,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
                 deger == null
                     ? null
                     : () {
-                        setState(temizle);
+                        temizle();
                         y();
                       });
 
@@ -215,28 +232,36 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
         for (final k in t.filtreler) {
           switch (k) {
             case RaporFiltreTuru.tarih:
+              if (t.sonUcAyVarsayilan) {
+                alanlar.add(FaturaTarihFiltresi(
+                  range: taslak.tarihAraligi,
+                  onChanged: (range) =>
+                      yenile(() => taslak.tarihAraligi = range),
+                ));
+                break;
+              }
               alanlar.add(Row(children: [
                 Expanded(
                     child: _tarihKutusu(
                         'Başlangıç',
-                        _f.tarih1,
-                        () => _tarihSec(true, y),
-                        _f.tarih1 == null
+                        taslak.tarih1,
+                        () => _tarihSec(taslak, true, y),
+                        taslak.tarih1 == null
                             ? null
                             : () {
-                                setState(() => _f.tarih1 = null);
+                                taslak.tarih1 = null;
                                 y();
                               })),
                 SizedBox(width: 8),
                 Expanded(
                     child: _tarihKutusu(
                         'Bitiş',
-                        _f.tarih2,
-                        () => _tarihSec(false, y),
-                        _f.tarih2 == null
+                        taslak.tarih2,
+                        () => _tarihSec(taslak, false, y),
+                        taslak.tarih2 == null
                             ? null
                             : () {
-                                setState(() => _f.tarih2 = null);
+                                taslak.tarih2 = null;
                                 y();
                               })),
               ]));
@@ -245,153 +270,160 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
               alanlar.add(secici<CariDtoLite>(
                 etiket: 'Cari',
                 ikon: Icons.business_outlined,
-                deger: _f.cari,
+                deger: taslak.cari,
                 yazi: (c) => '${c.Kod ?? ''} - ${c.Ad ?? ''}',
                 sec: () async {
                   _cariler = await _yukle(
                       _cariler, (tk) => CariService().getCariler(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<CariDtoLite>(
-                      context: context,
+                      context: ctx,
                       title: 'Cari Seç',
                       hintText: 'Cari adı veya kodu',
                       items: _cariler!,
                       itemText: (c) => '${c.Kod ?? ''} - ${c.Ad ?? ''}');
-                  if (s != null) setState(() => _f.cari = s);
+                  if (s != null) taslak.cari = s;
                 },
-                temizle: () => _f.cari = null,
+                temizle: () => taslak.cari = null,
               ));
               break;
             case RaporFiltreTuru.stok:
               alanlar.add(secici<StokListDto>(
                 etiket: 'Stok',
                 ikon: Icons.inventory_2_outlined,
-                deger: _f.stok,
+                deger: taslak.stok,
                 yazi: (s) => '${s.Kod ?? ''} - ${s.Ad ?? ''}',
                 sec: () async {
                   _stoklar = await _yukle(
                       _stoklar, (tk) => StokService().getStokList(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<StokListDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Stok Seç',
                       hintText: 'Stok adı veya kodu',
                       items: _stoklar!,
                       itemText: (s) => '${s.Kod ?? ''} - ${s.Ad ?? ''}');
-                  if (s != null) setState(() => _f.stok = s);
+                  if (s != null) taslak.stok = s;
                 },
-                temizle: () => _f.stok = null,
+                temizle: () => taslak.stok = null,
               ));
               break;
             case RaporFiltreTuru.depo:
               alanlar.add(secici<DepoDto>(
                 etiket: 'Depo',
                 ikon: Icons.warehouse_outlined,
-                deger: _f.depo,
+                deger: taslak.depo,
                 yazi: (d) => '${d.kod ?? ''} - ${d.ad ?? ''}',
                 sec: () async {
                   _depolar = await _yukle(
                       _depolar, (tk) => DepoService().getDepoList(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<DepoDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Depo Seç',
                       hintText: 'Depo adı veya kodu',
                       items: _depolar!,
                       itemText: (d) => '${d.kod ?? ''} - ${d.ad ?? ''}');
-                  if (s != null) setState(() => _f.depo = s);
+                  if (s != null) taslak.depo = s;
                 },
-                temizle: () => _f.depo = null,
+                temizle: () => taslak.depo = null,
               ));
               break;
             case RaporFiltreTuru.proje:
               alanlar.add(secici<ProjeDto>(
                 etiket: 'Proje',
                 ikon: Icons.work_outline_rounded,
-                deger: _f.proje,
+                deger: taslak.proje,
                 yazi: (p) => '${p.kod ?? ''} - ${p.ad ?? ''}',
                 sec: () async {
                   _projeler = await _yukle(
                       _projeler, (tk) => ProjeService().getProjeList(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<ProjeDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Proje Seç',
                       hintText: 'Proje adı veya kodu',
                       items: _projeler!,
                       itemText: (p) => '${p.kod ?? ''} - ${p.ad ?? ''}');
-                  if (s != null) setState(() => _f.proje = s);
+                  if (s != null) taslak.proje = s;
                 },
-                temizle: () => _f.proje = null,
+                temizle: () => taslak.proje = null,
               ));
               break;
             case RaporFiltreTuru.kasa:
               alanlar.add(secici<KasaDto>(
                 etiket: 'Kasa',
                 ikon: Icons.point_of_sale_rounded,
-                deger: _f.kasa,
+                deger: taslak.kasa,
                 yazi: (k) => '${k.Kod ?? ''} - ${k.Ad ?? ''}',
                 sec: () async {
                   _kasalar = await _yukle(_kasalar,
                       (tk) => KasaTanimService().getAllWithoutAuth(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<KasaDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Kasa Seç',
                       hintText: 'Kasa adı veya kodu',
                       items: _kasalar!,
                       itemText: (k) => '${k.Kod ?? ''} - ${k.Ad ?? ''}');
-                  if (s != null) setState(() => _f.kasa = s);
+                  if (s != null) taslak.kasa = s;
                 },
-                temizle: () => _f.kasa = null,
+                temizle: () => taslak.kasa = null,
               ));
               break;
             case RaporFiltreTuru.banka:
               alanlar.add(secici<BankahesapDto>(
                 etiket: 'Banka Hesabı',
                 ikon: Icons.account_balance_outlined,
-                deger: _f.banka,
+                deger: taslak.banka,
                 yazi: (b) => '${b.Kod ?? ''} - ${b.Ad ?? ''}',
                 sec: () async {
                   _bankalar = await _yukle(_bankalar,
                       (tk) => BankahesapService().getAllWithoutAuth(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<BankahesapDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Banka Hesabı Seç',
                       hintText: 'Hesap adı veya kodu',
                       items: _bankalar!,
                       itemText: (b) => '${b.Kod ?? ''} - ${b.Ad ?? ''}');
-                  if (s != null) setState(() => _f.banka = s);
+                  if (s != null) taslak.banka = s;
                 },
-                temizle: () => _f.banka = null,
+                temizle: () => taslak.banka = null,
               ));
               break;
             case RaporFiltreTuru.doviz:
               alanlar.add(secici<DovizDto>(
                 etiket: 'Para Birimi',
                 ikon: Icons.currency_exchange_rounded,
-                deger: _f.doviz,
+                deger: taslak.doviz,
                 yazi: (d) => '${d.Birim ?? ''} - ${d.Ad ?? ''}',
                 sec: () async {
                   _dovizler = await _yukle(
                       _dovizler, (tk) => DovizService().getDovizler(tk));
+                  if (!ctx.mounted) return;
                   final s = await showErpSelector<DovizDto>(
-                      context: context,
+                      context: ctx,
                       title: 'Para Birimi Seç',
                       hintText: 'Birim veya ad',
                       items: _dovizler!,
                       itemText: (d) => '${d.Birim ?? ''} - ${d.Ad ?? ''}');
-                  if (s != null) setState(() => _f.doviz = s);
+                  if (s != null) taslak.doviz = s;
                 },
-                temizle: () => _f.doviz = null,
+                temizle: () => taslak.doviz = null,
               ));
               break;
             case RaporFiltreTuru.segment:
               alanlar.add(_segmentKutusu(
-                  t.segmentEtiketi, t.segmentler, _f.segment, (i) {
-                setState(() => _f.segment = i);
+                  t.segmentEtiketi, t.segmentler, taslak.segment, (i) {
+                taslak.segment = i;
                 y();
               }));
               break;
             case RaporFiltreTuru.segment2:
               alanlar.add(_segmentKutusu(
-                  t.segment2Etiketi, t.segmentler2, _f.segment2, (i) {
-                setState(() => _f.segment2 = i);
+                  t.segment2Etiketi, t.segmentler2, taslak.segment2, (i) {
+                taslak.segment2 = i;
                 y();
               }));
               break;
@@ -407,9 +439,9 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
                             fontFamily: 'Roboto',
                             fontSize: 14,
                             fontWeight: FontWeight.w600)),
-                    value: _f.anahtar,
+                    value: taslak.anahtar,
                     onChanged: (v) {
-                      setState(() => _f.anahtar = v);
+                      taslak.anahtar = v;
                       y();
                     },
                   )));
@@ -417,10 +449,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
           }
         }
 
-        return Container(
-          decoration: BoxDecoration(
-              color: _scheme.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        return Padding(
           padding: EdgeInsets.fromLTRB(
               16, 0, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
           child: SafeArea(
@@ -439,23 +468,25 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
                         fontFamily: 'Roboto',
                         fontSize: 18,
                         fontWeight: FontWeight.bold)),
-                if (_filtreVar)
+                if (t.sonUcAyVarsayilan || _secimVar(taslak))
                   TextButton.icon(
                     onPressed: () {
-                      setState(() {
-                        _f.cari = null;
-                        _f.stok = null;
-                        _f.depo = null;
-                        _f.proje = null;
-                        _f.kasa = null;
-                        _f.banka = null;
-                        _f.doviz = null;
-                        _f.belgeno = null;
-                      });
+                      if (t.sonUcAyVarsayilan) {
+                        taslak = t.varsayilanFiltre();
+                      } else {
+                        taslak.cari = null;
+                        taslak.stok = null;
+                        taslak.depo = null;
+                        taslak.proje = null;
+                        taslak.kasa = null;
+                        taslak.banka = null;
+                        taslak.doviz = null;
+                        taslak.belgeno = null;
+                      }
                       y();
                     },
                     icon: Icon(Icons.clear_all_rounded, size: 16),
-                    label: Text('Temizle',
+                    label: Text(t.sonUcAyVarsayilan ? 'Sıfırla' : 'Temizle',
                         style: TextStyle(fontFamily: 'Roboto', fontSize: 13)),
                     style: TextButton.styleFrom(
                         foregroundColor: Colors.red.shade600),
@@ -474,21 +505,26 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: _yukleniyor
+                  onPressed: _yukleniyor || !taslak.tarihAraligi.gecerli
                       ? null
                       : () {
                           Navigator.pop(ctx);
+                          _f = taslak;
+                          _sonuc = null;
                           _sorgula();
                         },
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: _scheme.surface,
-                    foregroundColor: _scheme.onSurface,
+                    backgroundColor:
+                        t.sonUcAyVarsayilan ? _scheme.primary : _scheme.surface,
+                    foregroundColor: t.sonUcAyVarsayilan
+                        ? _scheme.onPrimary
+                        : _scheme.onSurface,
                     padding: EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12)),
                   ),
                   icon: Icon(Icons.search_rounded, size: 20),
-                  label: Text('Sorgula',
+                  label: Text(t.sonUcAyVarsayilan ? 'Uygula' : 'Sorgula',
                       style: TextStyle(
                           fontFamily: 'Roboto',
                           fontWeight: FontWeight.bold,
@@ -698,7 +734,7 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
             IconButton(
                 icon: Icon(Icons.tune_rounded),
                 tooltip: 'Filtreler',
-                onPressed: _filtreSayfasi),
+                onPressed: _yukleniyor ? null : _filtreSayfasi),
             if (_filtreVar)
               Positioned(
                 right: 6,
@@ -726,32 +762,32 @@ class _RaporSayfasiState extends State<RaporSayfasi> {
         ],
       ),
       body: Column(children: [
-        // Filtre özeti şeridi
-        GestureDetector(
-          onTap: _filtreSayfasi,
-          child: Container(
-            width: double.infinity,
-            color: _scheme.surface,
-            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(children: [
-              Icon(Icons.filter_alt_outlined,
-                  size: 15, color: _scheme.onSurfaceVariant),
-              SizedBox(width: 6),
-              Expanded(
-                child: Text(_filtreOzeti.isEmpty ? 'Filtreler' : _filtreOzeti,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontFamily: 'Roboto',
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: _scheme.onSurface)),
-              ),
-              Icon(Icons.expand_more_rounded,
-                  size: 16, color: _scheme.onSurfaceVariant),
-            ]),
+        if (!t.sonUcAyVarsayilan)
+          GestureDetector(
+            onTap: _filtreSayfasi,
+            child: Container(
+              width: double.infinity,
+              color: _scheme.surface,
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(children: [
+                Icon(Icons.filter_alt_outlined,
+                    size: 15, color: _scheme.onSurfaceVariant),
+                SizedBox(width: 6),
+                Expanded(
+                  child: Text(_filtreOzeti.isEmpty ? 'Filtreler' : _filtreOzeti,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontFamily: 'Roboto',
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _scheme.onSurface)),
+                ),
+                Icon(Icons.expand_more_rounded,
+                    size: 16, color: _scheme.onSurfaceVariant),
+              ]),
+            ),
           ),
-        ),
         if (dolu) _ozetCubugu(s),
         if (dolu)
           Padding(

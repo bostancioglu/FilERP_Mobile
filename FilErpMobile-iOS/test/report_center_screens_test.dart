@@ -1,3 +1,4 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/theme/theme_controller.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -33,6 +34,7 @@ final products = [
 final stockMovements = [
   {
     'Id': 1,
+    'Kayityapankulid': 17,
     'Stokid': 1,
     'Kod': 'ST.001',
     'Ad': 'Organik Zeytinyağı 1 L',
@@ -49,6 +51,7 @@ final stockMovements = [
   },
   {
     'Id': 2,
+    'Kayityapankulid': 17,
     'Stokid': 1,
     'Kod': 'ST.001',
     'Ad': 'Organik Zeytinyağı 1 L',
@@ -262,14 +265,41 @@ void main() {
                           '/': (_) => const Scaffold(),
                           '/screen': (_) => screen.value()
                         })));
-                await Future<void>.delayed(const Duration(milliseconds: 1600));
+                await Future<void>.delayed(Duration(
+                    milliseconds: screen.key.contains('movement') ? 800 : 1600));
               });
               await tester.pumpAndSettle();
               expect(tester.takeException(), isNull);
-              if (screen.key == 'stock_movement' ||
-                  screen.key == 'customer_movement') {
-                await tester.tap(find.text('Sorgula').last);
-                await tester.pumpAndSettle();
+              if (screen.key.contains('movement')) {
+                final stock = screen.key.startsWith('stock');
+                final path = stock ? '/VW_Stokhareket/Filter' : '/VW_Carihareket/Filter';
+                Map payload() => jsonDecode(requests.lastWhere(
+                    (r) => r.url.path.endsWith(path)).body) as Map;
+                final range = FaturaTarihAraligi.sonUcAy();
+                final day = range.bitis!;
+                expect(DateTime.parse(payload()['Tarih1']), range.baslangic);
+                expect(DateTime.parse(payload()['Tarih2']),
+                    DateTime(day.year, day.month, day.day, 23, 59, 59, 999, 999));
+                if (design == ErpDesign.atlas && brightness == Brightness.light) {
+                  Future<void> apply(String label) async {
+                    await tester.tap(find.byTooltip('Filtreler').first);
+                    await tester.pumpAndSettle();
+                    await tester.tap(find.text(label));
+                    await tester.pumpAndSettle();
+                    await tester.ensureVisible(find.text('Uygula'));
+                    await tester.pumpAndSettle();
+                    await tester.tap(find.text('Uygula'));
+                    await tester.pumpAndSettle();
+                  }
+                  await apply('Tüm tarihler');
+                  expect(payload().containsKey('Tarih1'), isFalse);
+                  expect(payload().containsKey('Tarih2'), isFalse);
+                  if (screen.key.endsWith('_selected')) {
+                    expect(payload()[stock ? 'Stokid' : 'Cariid'], 1);
+                  }
+                  await apply('Sıfırla');
+                  expect(DateTime.parse(payload()['Tarih1']), range.baslangic);
+                }
               }
               expect(tester.takeException(), isNull);
               if (screen.key.startsWith('customer_')) {
@@ -280,7 +310,7 @@ void main() {
                   final payload = jsonDecode(query.body) as Map;
                   expect(query.url.path, endsWith('/VW_Carihareket/Filter'));
                   expect(payload.containsKey('Subeid'), isFalse);
-                  if (!screen.key.endsWith('_usd_period')) {
+                  if (!screen.key.contains('movement') && !screen.key.endsWith('_usd_period')) {
                     expect(payload.containsKey('Tarih1'), isFalse);
                     expect(payload.containsKey('Tarih2'), isFalse);
                   }

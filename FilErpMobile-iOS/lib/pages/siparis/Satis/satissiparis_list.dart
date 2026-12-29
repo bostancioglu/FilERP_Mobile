@@ -1,3 +1,4 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_list_actions.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -28,7 +29,6 @@ class SatisSiparisList extends StatefulWidget {
 
 class _SatisSiparisListState extends State<SatisSiparisList> {
   ColorScheme get _scheme => Theme.of(context).colorScheme;
-  Color get _primary => _scheme.primary;
   Color get _accent => _scheme.primary;
   Color get _surface => Theme.of(context).scaffoldBackgroundColor;
 
@@ -40,6 +40,7 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
   List<SiparisDto> _list = [];
   //Map<int, String>  _subeMap = {};
 
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   final _searchCtrl = TextEditingController();
   int? _durumFilter; // null=tümü, 0=taslak, 1=onaylı
 
@@ -77,6 +78,7 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
   List<SiparisDto> get _filtered {
     final q = _searchCtrl.text.toLowerCase().trim();
     return _list.where((f) {
+      if (!_tarih.kapsar(f.tarih)) return false;
       final matchSearch = q.isEmpty ||
           (f.belgeserino ?? '').toLowerCase().contains(q) ||
           (f.cari?.Ad ?? '').toLowerCase().contains(q) ||
@@ -93,13 +95,16 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
 
   // ─── BUILD ───────────────────────────────────────────────
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: _durumFilter,
       onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
             _durumFilter = selection.status;
           }));
 
   @override
   Widget build(BuildContext context) {
+    final rows = _filtered;
     return Scaffold(
       backgroundColor: _surface,
       appBar: _buildAppBar(),
@@ -107,26 +112,26 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
           ? const YetkiHatasiWidget()
           : Column(children: [
               _buildSearchBar(),
-              _buildSummaryBar(),
+              _buildSummaryBar(rows),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : RefreshIndicator(
                         onRefresh: _load,
                         color: _accent,
-                        child: _filtered.isEmpty
+                        child: rows.isEmpty
                             ? _buildEmpty()
                             : ListView.builder(
                                 padding:
                                     const EdgeInsets.fromLTRB(12, 4, 12, 100),
-                                itemCount: _filtered.length,
-                                itemBuilder: (_, i) => _buildCard(_filtered[i]),
+                                itemCount: rows.length,
+                                itemBuilder: (_, i) => _buildCard(rows[i]),
                               ),
                       ),
               ),
             ]),
       floatingActionButton: PermissionAction(
-          modules: [401],
+          modules: const [401],
           access: Access.create,
           child: FloatingActionButton.extended(
             onPressed: () async {
@@ -196,18 +201,18 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
         ),
       );
 
-  Widget _buildSummaryBar() => Padding(
+  Widget _buildSummaryBar(List<SiparisDto> rows) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(children: [
           Expanded(
-              child: Text('${_filtered.length} sipariş',
+              child: Text('${rows.length} sipariş',
                   style: TextStyle(
                       fontFamily: 'Roboto',
                       fontSize: 12,
                       color: _scheme.onSurfaceVariant))),
           Expanded(
               child: Text(
-                  '${NumberFormatHelper.format(_filtered.fold<double>(0.0, (s, f) => s + (f.geneltoplam ?? 0.0)))} ₺',
+                  '${NumberFormatHelper.format(rows.fold<double>(0.0, (s, f) => s + (f.geneltoplam ?? 0.0)))} ₺',
                   textAlign: TextAlign.end,
                   style: const TextStyle(
                       fontFamily: 'Roboto',
@@ -315,7 +320,7 @@ class _SatisSiparisListState extends State<SatisSiparisList> {
               const SizedBox(width: 12),
               Expanded(
                   child: PermissionAction(
-                      modules: [401],
+                      modules: const [401],
                       access: Access.create,
                       child: ElevatedButton(
                         onPressed: () => Navigator.pop(context, true),

@@ -4,8 +4,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../helpers/number_format_helper.dart';
 import '../../../helpers/response.dart';
+import '../../../models/entities/fatura/fatura_tarih_araligi.dart';
 import '../../../services/auth/authorization_session.dart';
 import '../../../services/siparis/siparis_onay_service.dart';
+import '../../../widgets/document_filter_button.dart';
 import '../../../widgets/permission_page.dart';
 import '../../../widgets/yetki_hatasi_widget.dart';
 
@@ -26,6 +28,8 @@ class SiparisOnayPage extends StatefulWidget {
 
 class _SiparisOnayPageState extends State<SiparisOnayPage> {
   late final _service = SiparisOnayService(widget.tur);
+  static const _allDates = FaturaTarihAraligi();
+  var _dateRange = _allDates;
   late Future<List<OnayBekleyenSiparis>> _orders = _load();
 
   Future<List<OnayBekleyenSiparis>> _load() async =>
@@ -60,6 +64,14 @@ class _SiparisOnayPageState extends State<SiparisOnayPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(widget.tur.baslik), actions: [
+          DocumentFilterButton(
+            status: null,
+            showStatus: false,
+            dateRange: _dateRange,
+            resetDateRange: _allDates,
+            onApply: (selection) =>
+                setState(() => _dateRange = selection.dateRange!),
+          ),
           IconButton(
               onPressed: _refresh,
               tooltip: 'Yenile',
@@ -72,11 +84,17 @@ class _SiparisOnayPageState extends State<SiparisOnayPage> {
               return const Center(child: CircularProgressIndicator());
             }
             if (snapshot.hasError) return _loadError(snapshot.error, _refresh);
-            final orders = snapshot.requireData;
-            if (orders.isEmpty)
-              return const Center(
-                child: Text('Onay sıranız gelen sipariş bulunamadı.'),
+            final pending = snapshot.requireData;
+            final orders = pending
+                .where((order) => _dateRange.kapsar(order.tarih))
+                .toList();
+            if (orders.isEmpty) {
+              return Center(
+                child: Text(pending.isEmpty
+                    ? 'Onay sıranız gelen sipariş bulunamadı.'
+                    : 'Seçilen tarih aralığında bekleyen sipariş yok.'),
               );
+            }
             return RefreshIndicator(
               onRefresh: _refresh,
               child: ListView.builder(

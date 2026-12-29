@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/theme/erp_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -67,6 +69,7 @@ class _StokSayimPageState extends State<StokSayimPage> {
   final _offline = OfflineService.instance;
   bool _preparing = false;
   bool _onlyMine = true;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   final _search = TextEditingController();
   bool get _localOnly => _offline.useOfflineData;
 
@@ -101,7 +104,19 @@ class _StokSayimPageState extends State<StokSayimPage> {
     return rows..sort((a, b) => b.s('Tarih').compareTo(a.s('Tarih')));
   }
 
-  bool _shown(RaporKayit row) => _matches(_search.text, [
+  DateTime _localDate(OfflineQueueItem item) =>
+      DateTime.tryParse(item.payload['date']?.toString() ?? '') ?? item.createdAt;
+
+  bool _shownLocal(OfflineQueueItem item) =>
+      _tarih.kapsar(_localDate(item)) &&
+      _matches(_search.text, [
+        for (final key in ['depotName', 'projectName', 'responsibleName', 'note', 'number'])
+          item.payload[key],
+        rapTarih(_localDate(item)),
+      ]);
+
+  bool _shown(RaporKayit row) =>
+      _tarih.kapsar(row.t('Tarih')) && _matches(_search.text, [
         row.ham('Belgeserino'),
         SayimSorumlusu.adi(row.ham('Sorumlukullanici')),
         _codeAndName(row.ham('Depo')),
@@ -243,10 +258,10 @@ class _StokSayimPageState extends State<StokSayimPage> {
             editable ? Icons.edit_note_rounded : Icons.cloud_upload_outlined),
         title: Text('${data['depotName']} · $status'),
         subtitle: Text([
-          '${rapTarih(item.createdAt)} · $count kalem',
+          '${rapTarih(_localDate(item))} · $count kalem',
           if (raw > 0) '$raw bekleyen barkod',
           if (data['number'] != null)
-            "${data['series']}${data['year'] ?? DateTime.parse(data['date'] as String).year}${data['number']}",
+            "${data['series']}${data['year'] ?? _localDate(item).year}${data['number']}",
           if (data['responsibleName'] != null) data['responsibleName'],
           if (data['note'] != null) data['note'],
           if (item.errorMessage != null) item.errorMessage!,
@@ -367,26 +382,31 @@ class _StokSayimPageState extends State<StokSayimPage> {
                       !offline && !snapshot.hasError ? snapshot.data : null;
                   final all = loaded ?? const <RaporKayit>[];
                   final rows = all.where(_shown).toList();
+                  final localRows = local.where(_shownLocal).toList();
                   final head = <Widget>[
-                    if (all.isNotEmpty || local.length > 1)
-                      Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 12, 4),
+                      child: Row(children: [
+                        Expanded(
                           child: _SearchField(
-                              controller: _search,
-                              hint: 'Belge, depo, proje veya sorumlu ara',
-                              onChanged: () => setState(() {}))),
-                    for (final item in local)
-                      if (_matches(_search.text, [
-                        for (final key in [
-                          'depotName',
-                          'projectName',
-                          'responsibleName',
-                          'note',
-                          'number'
-                        ])
-                          item.payload[key]
-                      ]))
-                        _localCard(item),
+                            controller: _search,
+                            hint: 'Belge, depo, proje veya sorumlu ara',
+                            onChanged: () => setState(() {}),
+                          ),
+                        ),
+                        DocumentFilterButton(
+                          status: null,
+                          showStatus: false,
+                          dateRange: _tarih,
+                          onApply: (selection) =>
+                              setState(() => _tarih = selection.dateRange!),
+                        ),
+                      ]),
+                    ),
+                    for (final item in localRows) _localCard(item),
+                    if (rows.isEmpty && localRows.isEmpty &&
+                        (all.isNotEmpty || local.isNotEmpty))
+                      const ListTile(title: Text('Aramaya uyan sayım yok.')),
                     if (offline)
                       const ListTile(
                           leading: Icon(Icons.cloud_off),
@@ -402,9 +422,7 @@ class _StokSayimPageState extends State<StokSayimPage> {
                           title: Text(_onlyMine
                               ? 'Size ait sayım yok. Sadece kendi işlemlerimi göster ayarı açık.'
                               : 'Henüz sayım kaydı yok.'))
-                    else if (rows.isEmpty && all.isNotEmpty)
-                      const ListTile(title: Text('Aramaya uyan sayım yok.'))
-                    else if (all.isNotEmpty &&
+                    else if (rows.isNotEmpty &&
                         AuthorizationSession.instance
                             .can(stokSayimModulu, Access.create))
                       Padding(

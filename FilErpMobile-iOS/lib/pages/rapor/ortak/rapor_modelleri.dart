@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../../models/entities/fatura/fatura_tarih_araligi.dart';
 import '../../../models/entities/cari/cari_dto_lite.dart';
 import '../../../models/entities/depo/depo_dto.dart';
 import '../../../models/entities/finans/banka/bankahesap_dto.dart';
@@ -103,6 +104,26 @@ class RaporFiltre {
   int segment2 = 0;
   bool anahtar = false;
   String? belgeno;
+
+  FaturaTarihAraligi get tarihAraligi => FaturaTarihAraligi(tarih1, tarih2);
+  set tarihAraligi(FaturaTarihAraligi aralik) {
+    tarih1 = aralik.baslangic;
+    tarih2 = aralik.bitis;
+  }
+
+  RaporFiltre kopyala() => RaporFiltre()
+    ..tarihAraligi = tarihAraligi
+    ..cari = cari
+    ..stok = stok
+    ..depo = depo
+    ..proje = proje
+    ..kasa = kasa
+    ..banka = banka
+    ..doviz = doviz
+    ..segment = segment
+    ..segment2 = segment2
+    ..anahtar = anahtar
+    ..belgeno = belgeno;
 }
 
 enum RaporFiltreTuru {
@@ -135,8 +156,7 @@ class RaporTanim {
   final String anahtarEtiketi;
   final bool anahtarVarsayilan;
 
-  /// true: tarih aralığı bugün → bugün (günün tarihi) olarak gelir; false: boş (güncel durum / tüm zamanlar).
-  final bool tarihVarsayilan;
+  final bool sonUcAyVarsayilan;
 
   final Future<RaporSonuc> Function(RaporFiltre f) getir;
 
@@ -154,15 +174,13 @@ class RaporTanim {
     this.segmentler2 = const [],
     this.anahtarEtiketi = '',
     this.anahtarVarsayilan = false,
-    this.tarihVarsayilan = true,
+    this.sonUcAyVarsayilan = false,
   });
 
   RaporFiltre varsayilanFiltre() {
     final f = RaporFiltre()..anahtar = anahtarVarsayilan;
-    if (tarihVarsayilan) {
-      final now = DateTime.now();
-      f.tarih1 = DateTime(now.year, now.month, now.day);
-      f.tarih2 = f.tarih1;
+    if (sonUcAyVarsayilan) {
+      f.tarihAraligi = FaturaTarihAraligi.sonUcAy();
     }
     return f;
   }

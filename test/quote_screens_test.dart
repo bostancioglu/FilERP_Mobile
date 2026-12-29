@@ -54,7 +54,7 @@ final orders = List.generate(
           'Belgeseri': 'TKL',
           'Belgeyil': 2026,
           'Belgeno': '00000000${i + 1}',
-          'Tarih': '2026-10-29',
+          'Tarih': DateTime.now().subtract(Duration(days: i)).toIso8601String(),
           'Fiilitarih': '2026-10-29',
           'Belgedurum': i,
           'Dovizid': 1,
@@ -134,6 +134,26 @@ void main() {
               final isList = screen.key.endsWith('_list');
               if (isList) {
                 expect(find.byType(ErpDocumentCard), findsNWidgets(2));
+                if (screen.key == 'sales_list' && design == ErpDesign.atlas) {
+                  await tester.tap(find.byTooltip('Filtreler'));
+                  await tester.pumpAndSettle();
+                  await captureReport(tester, capture, 'filters_${brightness.name}');
+                  await tester.tap(find.text('Tüm tarihler'));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.byTooltip('Filtreleri kapat'));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.byTooltip('Filtreler'));
+                  await tester.pumpAndSettle();
+                  final preset = find.widgetWithText(ChoiceChip, 'Son 3 ay');
+                  expect(tester.widget<ChoiceChip>(preset).selected, isTrue);
+                  await tester.tap(find.text('Tüm tarihler'));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.text('Sıfırla'));
+                  await tester.pumpAndSettle();
+                  expect(tester.widget<ChoiceChip>(preset).selected, isTrue);
+                  await tester.tap(find.text('Uygula'));
+                  await tester.pumpAndSettle();
+                }
                 await tester.tap(find.byTooltip('Belge İşlemleri').first);
                 await tester.pumpAndSettle();
                 expect(find.text('Düzenle'), findsOneWidget);
@@ -204,8 +224,9 @@ void main() {
               tester.view.physicalSize = const Size(320, 740);
               await tester.pumpAndSettle();
               expect(tester.takeException(), isNull);
-              if (screen.key.endsWith('_view'))
+              if (screen.key.endsWith('_view')) {
                 expect(find.text('Kaydet'), findsNothing);
+              }
               expect(writes, 0);
               await tester.pump(const Duration(seconds: 5));
               await tester.pumpAndSettle();
@@ -245,36 +266,43 @@ Future<void> captureReport(
 
 Object fixture(String path) {
   if (path.endsWith('/Teklif') || path.endsWith('/TeklifAlis')) return orders;
-  if (path.contains('/TeklifFull/'))
+  if (path.contains('/TeklifFull/')) {
     return orders[path.endsWith('quote-2') ? 1 : 0];
+  }
   if (path.contains('GetNew')) return '000000001';
-  if (path.contains('/Belgeseri/'))
+  if (path.contains('/Belgeseri/')) {
     return [
       {'Id': 1, 'Seri': 'TKL'}
     ];
+  }
   if (path.contains('/Cari/Cariadres/')) return [];
   if (path.endsWith('/Cari')) return customers;
   if (path.contains('/Stok/AllWithoutAuth')) return [product];
   if (RegExp(r'/Stok/(Full/)?1$').hasMatch(path)) return product;
-  if (path.contains('/Proje'))
+  if (path.contains('/Proje')) {
     return [
       {'Id': 1, 'Kod': 'P01', 'Ad': 'Genel', 'Tur': 3}
     ];
-  if (path.contains('/Plasiyer'))
+  }
+  if (path.contains('/Plasiyer')) {
     return [
       {'Id': 1, 'Kod': 'PL.01', 'Adsoyad': 'Örnek Temsilci'}
     ];
-  if (path.contains('/Depo/'))
+  }
+  if (path.contains('/Depo/')) {
     return [
       {'Id': 1, 'Kod': 'D01', 'Ad': 'Merkez Depo'}
     ];
-  if (path.contains('/Doviz'))
+  }
+  if (path.contains('/Doviz')) {
     return [
       {'Id': 1, 'Ad': 'Türk Lirası', 'Birim': 'TL'}
     ];
-  if (path.contains('/Olcubr'))
+  }
+  if (path.contains('/Olcubr')) {
     return [
       {'Id': 1, 'Kod': 'AD', 'Ad': 'Adet'}
     ];
+  }
   return [];
 }

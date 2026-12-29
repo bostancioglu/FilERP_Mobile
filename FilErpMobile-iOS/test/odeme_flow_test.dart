@@ -207,6 +207,15 @@ void main() {
           const MaterialApp(home: PermissionPage(child: OdemeListePage())));
       await tester.pumpAndSettle();
       expect(find.text('ODM2026000000001'), findsOneWidget);
+      expect(find.text('ODM-OLD'), findsNothing);
+      await tester.tap(find.byTooltip('Filtreler'));
+      await tester.pumpAndSettle();
+      expect(find.text('Belge Durumu'), findsNothing);
+      await tester.tap(find.text('Tüm tarihler'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Uygula'));
+      await tester.pumpAndSettle();
+      expect(find.text('ODM-OLD'), findsOneWidget);
       expect(find.byTooltip('Ödeme işlemleri'), findsNothing);
       expect(find.text('Yeni Ödeme'), findsNothing);
     },
@@ -218,7 +227,15 @@ void main() {
                   'Id': paymentId,
                   'Kayityapankulid': 17,
                   'Belgeserino': 'ODM2026000000001',
+                  'Tarih': DateTime.now().toIso8601String(),
                   'Odemetutari': 5
+                },
+                {
+                  'Id': 'old',
+                  'Kayityapankulid': 17,
+                  'Belgeserino': 'ODM-OLD',
+                  'Tarih': DateTime.now().subtract(const Duration(days: 150)).toIso8601String(),
+                  'Odemetutari': 10
                 },
               ]);
             }));

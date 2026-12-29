@@ -200,6 +200,7 @@ void main() {
                         {
                           'Id': 'abc',
                           'Belgeserino': 'SYM2026000000001',
+                          'Tarih': DateTime.now().toIso8601String(),
                           'Kayityapankulid': 17,
                           'Depoid': 7,
                           'Projeid': 6,
@@ -264,6 +265,7 @@ void main() {
     var complete = false;
     var merged = false;
     final posts = <Map>[];
+    final countDate = DateTime.now();
     Map row(String id,
             {int depot = 7, int owner = 17, int status = 1, int done = 1}) =>
         {
@@ -273,7 +275,7 @@ void main() {
           'Depo': {'Ad': depot == 7 ? 'Merkez Depo' : 'Araç'},
           'Kayityapankulid': owner,
           'Sorumlukullanici': {'Kullaniciadi': owner == 17 ? 'Minas' : 'Kars'},
-          'Tarih': '2026-11-07',
+          'Tarih': countDate.toIso8601String(),
           'Sayimdurum': status,
           'Belgedurum': done
         };
@@ -306,6 +308,15 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      expect(find.text('SYM2026000000004'), findsNothing);
+      for (final option in ['Tüm tarihler', 'Sıfırla']) {
+        await tester.tap(find.byTooltip('Filtreler'));
+        await tester.pumpAndSettle();
+        await tap(option);
+        await tap('Uygula');
+        expect(find.text('SYM2026000000004'),
+            option == 'Sıfırla' ? findsNothing : findsOneWidget);
+      }
       await tap('Sayımları Birleştir');
       expect(find.text('SYM2026000000003'), findsNothing);
       expect(find.text('SYM2026000000004'), findsNothing);
@@ -352,7 +363,10 @@ void main() {
                         done: complete ? 1 : 0,
                         status: merged ? 3 : 1),
                     row('3', depot: 8),
-                    row('4', status: 3)
+                    {
+                      ...row('4', status: 3),
+                      'Tarih': DateTime.now().subtract(const Duration(days: 150)).toIso8601String(),
+                    }
                   ];
                 case 'Stoksayim/Complete/2':
                   expect(req.method, 'PUT');
@@ -465,6 +479,7 @@ void main() {
                       {
                         'Id': 'abc',
                         'Belgeserino': 'SYM2026000000001',
+                        'Tarih': DateTime.now().toIso8601String(),
                         'Kayityapankulid': 17,
                         'Depoid': 7,
                         'Sayimdurum': transfers.isEmpty ? 1 : 4,
@@ -627,6 +642,24 @@ void main() {
           await tester.pumpAndSettle();
           await tester.pageBack();
           await tester.pumpAndSettle();
+          await tester.runAsync(() => offline.storeCount(
+              draft.localId, draft.ownerScope, {
+            ...draft.payload,
+            'date': date.subtract(const Duration(days: 150)).toIso8601String(),
+          }, draft: true));
+          await tester.tap(find.byTooltip('Yenile'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Devam et'), findsNothing);
+          await tester.tap(find.byTooltip('Filtreler'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Tüm tarihler'));
+          await tester.tap(find.text('Tüm tarihler'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Uygula'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Devam et'), findsOneWidget);
+          await tester.runAsync(() => offline.storeCount(
+              draft.localId, draft.ownerScope, draft.payload, draft: true));
           await tester.tap(find.textContaining('Devam et'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Devam Et (2 barkod)'));
@@ -721,6 +754,7 @@ void main() {
                           .any((r) => r.url.path.endsWith('/SaveWithItems')))
                         {
                           'Id': id,
+                          'Tarih': DateTime.now().toIso8601String(),
                           'Kayityapankulid': 17,
                           'Depoid': 7,
                           'Sayimdurum': 1,

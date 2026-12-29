@@ -1,3 +1,4 @@
+import '../../models/entities/fatura/fatura_tarih_araligi.dart';
 import '../auth/operation_visibility.dart';
 import '../cache/document_lookup_service.dart';
 import '../offline/offline_service.dart';
@@ -37,12 +38,15 @@ class FaturaService {
   // =================================================
   //  SATIŞ FATURASI - LİSTE
   // =================================================
-  Future<List<FaturaListDto>> getSatisFaturaList(String token) async {
+  Future<List<FaturaListDto>> getSatisFaturaList(String token,
+      {FaturaTarihAraligi? tarih}) async {
+    final path = tarih?.yol('Fatura') ?? 'Fatura';
     final rows = await DocumentLookupService.get(
-        token, 'Fatura', (row) => row,
+        token, path, (row) => row,
         offline: OfflineService.instance.useOfflineData);
     final visibility = await OperationVisibility.load(token);
-    return visibility.documents(rows).map(FaturaListDto.fromJson).toList();
+    return visibility.documents(rows).map(FaturaListDto.fromJson)
+        .where((f) => tarih == null || tarih.kapsar(f.tarih)).toList();
   }
 
   // =================================================
@@ -209,16 +213,20 @@ class FaturaService {
   // =================================================
   //  ALIŞ FATURASI - LİSTE
   // =================================================
-  Future<List<FaturaListDto>> getAlisFaturaList(String token) async {
+  Future<List<FaturaListDto>> getAlisFaturaList(String token,
+      {FaturaTarihAraligi? tarih}) async {
+    final path = tarih?.yol('FaturaAlis') ?? 'FaturaAlis';
     final res = await http.get(
-      Uri.parse("${ApiConfig.baseUrl}/FaturaAlis"),
+      Uri.parse("${ApiConfig.baseUrl}/$path"),
       headers: _headers(token),
     );
     if (res.statusCode != 200) throw Exception(parseApiError(res));
     final body = jsonDecode(res.body);
     final List list = body["Data"] ?? [];
     final visibility = await OperationVisibility.load(token);
-    return visibility.documents(list.whereType<Map<String, dynamic>>()).map((e) => FaturaListDto.fromJson(e)).toList();
+    return visibility.documents(list.whereType<Map<String, dynamic>>())
+        .map(FaturaListDto.fromJson)
+        .where((f) => tarih == null || tarih.kapsar(f.tarih)).toList();
   }
 
   // =================================================

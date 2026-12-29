@@ -76,6 +76,85 @@ void main() {
 
   for (final tur in SiparisOnayTuru.values) {
     testWidgets(
+        '${tur.name} shows all pending orders by default and after reset',
+        (tester) async {
+      grant(tur, write: false);
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final now = DateTime.now();
+      var requests = 0;
+      await http.runWithClient(() async {
+        await tester.pumpWidget(home(tur));
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        void expectAll() {
+          expect(find.text('ESKI'), findsOneWidget);
+          expect(find.text('BUGUN'), findsOneWidget);
+          expect(find.text('SIP-101'), findsOneWidget);
+          expect(find.text('SIP-999'), findsNothing);
+        }
+
+        expectAll();
+        expect(find.text('Tüm tarihler'), findsNothing);
+        await tap(find.byTooltip('Filtreler'));
+        expect(
+            tester
+                .widget<ChoiceChip>(
+                    find.widgetWithText(ChoiceChip, 'Tüm tarihler'))
+                .selected,
+            isTrue);
+        await tap(find.text('Bugün'));
+        await tap(find.byTooltip('Filtreleri kapat'));
+        expectAll();
+        await tap(find.byTooltip('Filtreler'));
+        await tap(find.text('Son 3 ay'));
+        await tap(find.text('Uygula'));
+        expect(find.text('ESKI'), findsNothing);
+        expect(find.text('SIP-101'), findsNothing);
+        expect(find.text('BUGUN'), findsOneWidget);
+        await tap(find.byTooltip('Yenile'));
+        expect(find.text('ESKI'), findsNothing);
+        await tap(find.byTooltip('Filtreler'));
+        await tap(find.text('Sıfırla'));
+        await tap(find.text('Uygula'));
+        expectAll();
+        expect(requests, 2);
+      },
+          () => MockClient((request) async {
+                requests++;
+                expect(request.method, 'GET');
+                expect(request.url.path,
+                    '/api/${tur.controller}/GetAllSiparisForOnay');
+                return response([
+                  {
+                    ...order(),
+                    'Id': 'old',
+                    'Belgeserino': 'ESKI',
+                    'Tarih': DateTime(now.year - 1, now.month, now.day)
+                        .toIso8601String()
+                  },
+                  {
+                    ...order(),
+                    'Id': 'today',
+                    'Belgeserino': 'BUGUN',
+                    'Tarih': DateTime(now.year, now.month, now.day, 23, 59, 59)
+                        .toIso8601String()
+                  },
+                  order(),
+                  order(availability: 0),
+                ]);
+              }));
+    });
+
+    testWidgets(
         '${tur.name} approves a line and moves the order through its stage',
         (tester) async {
       grant(tur);

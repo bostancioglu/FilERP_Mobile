@@ -1,3 +1,4 @@
+import '../../../models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/erp_expand_card.dart';
 import 'satisfatura_detay_page.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
@@ -46,9 +47,15 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
   bool _serverUnavailable = false;
   int _loadRevision = 0;
   final _offline = OfflineService.instance;
-  List<OfflineQueueItem> _localDocuments = [];
+  List<OfflineQueueItem> _localRows = [];
+  List<OfflineQueueItem> get _localDocuments => _localRows.where((item) {
+    final header = item.payload['header'] as Map;
+    final date = DateTime.tryParse(header['tarih']?.toString() ?? '');
+    return _tarih.kapsar(date ?? item.createdAt);
+  }).toList();
   List<FaturaListDto> list = [];
   final TextEditingController searchCtrl = TextEditingController();
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   int? belgeDurumFilter;
   int? efaturaFilter; // null=tümü, 3=E-Belge, 1=Portala Gönderildi
 
@@ -81,11 +88,12 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
   }
 
   void _refreshLocalDocuments() {
-    if (mounted)
+    if (mounted) {
       setState(() {
-        _localDocuments =
+        _localRows =
             _offline.getLocalDocuments(SatisFaturaOfflineService.queueType);
       });
+    }
   }
 
   void _connectionChanged() => load();
@@ -110,7 +118,7 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
       final rows = await service
-          .getSatisFaturaList(token)
+          .getSatisFaturaList(token, tarih: _tarih)
           .timeout(const Duration(seconds: 8));
       if (mounted && revision == _loadRevision) list = rows;
     } catch (e) {
@@ -219,13 +227,21 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
   }
 
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: belgeDurumFilter,
       electronic: efaturaFilter,
       showElectronic: true,
-      onApply: (selection) => setState(() {
-            belgeDurumFilter = selection.status;
-            efaturaFilter = selection.electronic;
-          }));
+      onApply: (selection) {
+        final range = selection.dateRange!;
+        final changed = range.baslangic != _tarih.baslangic || range.bitis != _tarih.bitis;
+        setState(() {
+          belgeDurumFilter = selection.status;
+          efaturaFilter = selection.electronic;
+          _tarih = range;
+          if (changed) list = [];
+        });
+        if (changed) load();
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +285,7 @@ class _SatisFaturaListPageState extends State<SatisFaturaListPage> {
               ],
             ),
       floatingActionButton: PermissionAction(
-          modules: [301],
+          modules: const [301],
           access: Access.create,
           child: FloatingActionButton.extended(
             onPressed: () => _openEditor(const FaturaEklePage()),

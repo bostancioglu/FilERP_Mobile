@@ -55,7 +55,7 @@ final orders = List.generate(
           'Belgeseri': 'SP',
           'Belgeyil': 2026,
           'Belgeno': '00000000${i + 1}',
-          'Tarih': '2026-10-29',
+          'Tarih': DateTime.now().toIso8601String(),
           'Fiilitarih': '2026-10-29',
           'Belgedurum': i,
           'Dovizid': 1,
@@ -235,32 +235,38 @@ Object fixture(String path) {
   if (path.endsWith('/Siparis') || path.endsWith('/SiparisAlis')) return orders;
   if (path.contains('/SiparisFull/')) return orders[0];
   if (path.contains('GetNew')) return '000000001';
-  if (path.contains('/Belgeseri/'))
+  if (path.contains('/Belgeseri/')) {
     return [
       {'Id': 1, 'Seri': 'SP'}
     ];
+  }
   if (path.endsWith('/Cari')) return customers;
   if (path.contains('/Stok/AllWithoutAuth')) return [product];
   if (RegExp(r'/Stok/(Full/)?1$').hasMatch(path)) return product;
-  if (path.contains('/Proje'))
+  if (path.contains('/Proje')) {
     return [
       {'Id': 1, 'Kod': 'P01', 'Ad': 'Genel', 'Tur': 3}
     ];
-  if (path.contains('/Plasiyer'))
+  }
+  if (path.contains('/Plasiyer')) {
     return [
       {'Id': 1, 'Kod': 'PL.01', 'Adsoyad': 'Örnek Temsilci'}
     ];
-  if (path.contains('/Depo/'))
+  }
+  if (path.contains('/Depo/')) {
     return [
       {'Id': 1, 'Kod': 'D01', 'Ad': 'Merkez Depo'}
     ];
-  if (path.contains('/Doviz'))
+  }
+  if (path.contains('/Doviz')) {
     return [
       {'Id': 1, 'Ad': 'Türk Lirası', 'Birim': 'TL'}
     ];
-  if (path.contains('/Olcubr'))
+  }
+  if (path.contains('/Olcubr')) {
     return [
       {'Id': 1, 'Kod': 'AD', 'Ad': 'Adet'}
     ];
+  }
   return [];
 }

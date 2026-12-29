@@ -10,6 +10,8 @@ import 'package:FilERP/theme/app_theme.dart';
 import 'package:FilERP/pages/rapor/rapor_tanimlari.dart';
 import 'package:FilERP/pages/rapor/ortak/rapor_sayfasi.dart';
 import 'package:FilERP/pages/rapor/kasa/kasa_sondurum_raporu.dart';
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'permission_fixtures.dart';
 import 'report_center_screens_test.dart' as previews;
 
 Object dataFor(String path) {
@@ -20,6 +22,7 @@ Object dataFor(String path) {
         'Cariisim': 'Marmara Gıda',
         'Carikod': 'CR.001',
         'Belgeturu': 1,
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Geneltoplam': 2400,
         'Parabirimi': 'TL'
@@ -29,11 +32,17 @@ Object dataFor(String path) {
         'Cariisim': 'Kuzey Ticaret',
         'Carikod': 'CR.002',
         'Belgeturu': 2,
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Geneltoplam': 1200,
         'Parabirimi': 'TL'
       },
-      {'Belgeno': 'IR2026000000003', 'Belgeturu': 3, 'Geneltoplam': 9999}
+      {
+        'Kayityapankulid': 17,
+        'Belgeno': 'IR2026000000003',
+        'Belgeturu': 3,
+        'Geneltoplam': 9999
+      }
     ];
   if (path.contains('Faturahareket'))
     return [
@@ -42,6 +51,7 @@ Object dataFor(String path) {
         'Ad': 'Organik Zeytinyağı 1 L',
         'Kod': 'ST.001',
         'Cariadi': 'Marmara Gıda',
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Faturamiktar': 10,
         'Olcubr': 'Adet',
@@ -84,6 +94,7 @@ Object dataFor(String path) {
   if (path.contains('Finanskasahareket') || path.contains('Finansbankahareket'))
     return [
       {
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Islemcariad': 'Marmara Gıda',
         'Islemcarikod': 'CR.001',
@@ -98,6 +109,7 @@ Object dataFor(String path) {
         'Hareketaciklama': 'Fatura tahsilatı'
       },
       {
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Islemcariad': 'Kuzey Ticaret',
         'Giriscikis': 2,
@@ -114,6 +126,7 @@ Object dataFor(String path) {
         'Senetno': 'SN000001',
         'Cariad': 'Marmara Gıda',
         'Carikod': 'CR.001',
+        'Kayityapankulid': 17,
         'Tarih': '2026-10-29',
         'Vadetarihi': '2026-11-29',
         'Tutar': 12000,
@@ -146,7 +159,11 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({'token_final': 'preview'});
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          final token = 'preview.$claims.signature';
+          SharedPreferences.setMockInitialValues({'token_final': token});
+          grantAdministratorFixture(token: token);
+          final period = !screen.key.endsWith('_balances');
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -166,6 +183,23 @@ void main() {
             });
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
+            List<Map> queries() => requests
+                .where((r) => r.method == 'POST' && r.url.path.contains('/VW_'))
+                .map((r) => jsonDecode(r.body) as Map)
+                .toList();
+            final range = FaturaTarihAraligi.sonUcAy();
+            if (period) {
+              expect(find.text('Son 3 ay'), findsNothing);
+              expect(queries(), isNotEmpty);
+              final day = range.bitis!;
+              for (final q in queries()) {
+                expect(DateTime.parse(q['Tarih1']), range.baslangic);
+                expect(
+                    DateTime.parse(q['Tarih2']),
+                    DateTime(
+                        day.year, day.month, day.day, 23, 59, 59, 999, 999));
+              }
+            }
             await previews.captureReport(tester, capture,
                 '${screen.key}_${design.name}_${brightness.name}');
             if (screen.key == 'invoice_summary') {
@@ -190,6 +224,36 @@ void main() {
               await tester.pumpAndSettle();
               await tester.tap(find.byTooltip('Filtreler').first);
               await tester.pumpAndSettle();
+              if (period) {
+                expect(
+                    tester
+                        .widget<ChoiceChip>(
+                            find.widgetWithText(ChoiceChip, 'Son 3 ay'))
+                        .selected,
+                    isTrue);
+                if (design == ErpDesign.atlas &&
+                    brightness == Brightness.light) {
+                  Future<void> apply(String name) async {
+                    final before = queries().length;
+                    await tester.ensureVisible(find.text(name));
+                    await tester.pumpAndSettle();
+                    await tester.tap(find.text(name));
+                    await tester.pumpAndSettle();
+                    await tester.tap(find.text('Uygula'));
+                    await tester.pumpAndSettle();
+                    expect(queries().length, greaterThan(before));
+                    await tester.tap(find.byTooltip('Filtreler').first);
+                    await tester.pumpAndSettle();
+                  }
+
+                  await apply('Tüm tarihler');
+                  expect(queries().last.containsKey('Tarih1'), isFalse);
+                  expect(queries().last.containsKey('Tarih2'), isFalse);
+                  await apply('Sıfırla');
+                  expect(queries().last['Tarih1'], queries().first['Tarih1']);
+                  expect(queries().last['Tarih2'], queries().first['Tarih2']);
+                }
+              }
               await previews.captureReport(tester, capture,
                   '${screen.key}_filters_${design.name}_${brightness.name}');
               tester.view.physicalSize = const Size(320, 740);

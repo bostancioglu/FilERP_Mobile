@@ -1,3 +1,4 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -56,6 +57,7 @@ class _DatListPageState extends State<DatListPage> {
   Map<int, String> _subeMap = {}; // id → ad
   final _searchCtrl = TextEditingController();
   int? _durumFilter;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
 
@@ -166,14 +168,16 @@ class _DatListPageState extends State<DatListPage> {
         UiFeedback.showException(context, e);
       }
     } finally {
-      if (mounted && revision == _loadRevision)
+      if (mounted && revision == _loadRevision) {
         setState(() => _loading = false);
+      }
     }
   }
 
   List<DatDto> get _filtered {
     final q = _searchCtrl.text.toLowerCase().trim();
     return _list.where((d) {
+      if (!_tarih.kapsar(d.tarih)) return false;
       if (_arac && AracTransferTuru.aciklamadan(d.aciklama) != _aracTuru) {
         return false;
       }
@@ -190,19 +194,30 @@ class _DatListPageState extends State<DatListPage> {
           (a, b) => (b.tarih ?? DateTime(0)).compareTo(a.tarih ?? DateTime(0)));
   }
 
+  DateTime _offlineDate(OfflineQueueItem item) {
+    final dat = item.payload['dat'] as Map;
+    return DateTime.tryParse(dat['tarih']?.toString() ?? '') ?? item.createdAt;
+  }
+
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: _durumFilter,
       onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
             _durumFilter = selection.status;
           }));
 
   @override
   Widget build(BuildContext context) {
+    final rows = _filtered;
+    final localRows = _offlineItems
+        .where((item) => _tarih.kapsar(_offlineDate(item)))
+        .toList();
     return Scaffold(
       backgroundColor: _surface,
       appBar: _buildAppBar(),
       floatingActionButton: PermissionAction(
-          modules: [801],
+          modules: const [801],
           access: Access.create,
           child: FloatingActionButton.extended(
             backgroundColor: _accent,
@@ -219,11 +234,11 @@ class _DatListPageState extends State<DatListPage> {
               children: [
                 _buildFilterBar(),
                 Expanded(
-                  child: _loading && _offlineItems.isEmpty
+                  child: _loading && localRows.isEmpty
                       ? const Center(child: CircularProgressIndicator())
                       : !_serverUnavailable &&
-                              _filtered.isEmpty &&
-                              _offlineItems.isEmpty
+                              rows.isEmpty &&
+                              localRows.isEmpty
                           ? _buildEmpty()
                           : RefreshIndicator(
                               onRefresh: _load,
@@ -239,8 +254,8 @@ class _DatListPageState extends State<DatListPage> {
                                       subtitle: Text(
                                           'Sunucudaki belgeler şu anda alınamıyor.'),
                                     ),
-                                  ..._offlineItems.map(_buildOfflineCard),
-                                  ..._filtered.map(_buildCard),
+                                  ...localRows.map(_buildOfflineCard),
+                                  ...rows.map(_buildCard),
                                 ],
                               ),
                             ),
@@ -378,15 +393,13 @@ class _DatListPageState extends State<DatListPage> {
             'error' => 'Gönderilemedi',
             _ => 'Gönderim bekliyor',
           };
-    final tarih =
-        dat['tarih'] != null ? DateTime.tryParse(dat['tarih'] as String) : null;
     final cikisSube = _subeMap[dat['subeid'] as int?] ?? '-';
     final girisSube = _subeMap[dat['gidecegisubeid'] as int?] ?? '-';
     final kalemSayisi = (item.payload['kalemler'] as List?)?.length ?? 0;
 
     return ErpTransferCard(
         number: number.isEmpty ? _ad : number,
-        date: tarih == null ? '-' : _dateFmt.format(tarih),
+        date: _dateFmt.format(_offlineDate(item)),
         source: cikisSube,
         target: girisSube,
         status: status,
@@ -593,7 +606,7 @@ class _DatListPageState extends State<DatListPage> {
               const SizedBox(width: 12),
               Expanded(
                   child: PermissionAction(
-                      modules: [801],
+                      modules: const [801],
                       access: Access.create,
                       child: ElevatedButton(
                         onPressed: () => Navigator.pop(context, true),

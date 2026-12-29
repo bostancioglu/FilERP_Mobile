@@ -274,6 +274,30 @@ void main() {
               final isForm = screen.key.endsWith('_ekle_page');
               if (!isForm) {
                 expect(find.textContaining('24.580,75'), findsWidgets);
+                expect(find.text('1 bordro'), findsOneWidget);
+                if (design == ErpDesign.atlas && brightness == Brightness.light) {
+                  Future<void> applyDates(String label) async {
+                    await tester.tap(find.byTooltip('Filtreler'));
+                    await tester.pumpAndSettle();
+                    expect(find.text('Belge Durumu'), findsNothing);
+                    await tester.ensureVisible(find.text(label));
+                    await tester.tap(find.text(label));
+                    await tester.pumpAndSettle();
+                    await tester.tap(find.text('Uygula'));
+                    await tester.pumpAndSettle();
+                  }
+
+                  await applyDates('Tüm tarihler');
+                  expect(find.text('2 bordro'), findsOneWidget);
+                  await tester.enterText(find.byType(TextField).first, 'CB2026000000002');
+                  await tester.pumpAndSettle();
+                  expect(find.textContaining('1 sonuç'), findsOneWidget);
+                  await applyDates('Sıfırla');
+                  expect(find.textContaining('0 sonuç'), findsOneWidget);
+                  await tester.tap(find.byTooltip('Aramayı temizle'));
+                  await tester.pumpAndSettle();
+                  expect(find.text('1 bordro'), findsOneWidget);
+                }
                 await tester.tap(find.byTooltip('İşlemler').first);
                 await tester.pumpAndSettle();
                 await tester.tap(find.text('Sil').last);
@@ -385,7 +409,9 @@ void main() {
                                   'Bankahesapid': 1,
                                   'Bankahesap': banks[0],
                                   'Belgeserino': 'CB202600000000${i + 1}',
-                                  'Tarih': '2026-10-29',
+                                  'Tarih': DateTime.now()
+                                      .subtract(Duration(days: i * 150))
+                                      .toIso8601String(),
                                   'Belgedurum': i,
                                   'Ciroturu': 1,
                                   '${route}hareket': [
@@ -395,7 +421,7 @@ void main() {
                                         'Tutar': 24580.75,
                                         'Dovizid': 1,
                                         'Doviz': currencies[0],
-                                        'Vadetarihi': '2026-11-29'
+                                        'Vadetarihi': DateTime.now().add(const Duration(days: 60)).toIso8601String()
                                       }
                                     else
                                       {
@@ -405,7 +431,7 @@ void main() {
                                           'Tutar': 24580.75,
                                           'Dovizid': 1,
                                           'Doviz': currencies[0],
-                                          'Vadetarihi': '2026-11-29'
+                                          'Vadetarihi': DateTime.now().add(const Duration(days: 60)).toIso8601String()
                                         }
                                       }
                                   ]

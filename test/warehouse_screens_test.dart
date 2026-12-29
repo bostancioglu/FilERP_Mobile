@@ -70,7 +70,7 @@ final documents = List.generate(
           'Belgeseri': 'DPO',
           'Belgeyil': 2026,
           'Belgeno': '00000000${i + 1}',
-          'Tarih': '2026-10-29',
+          'Tarih': DateTime.now().subtract(Duration(days: i)).toIso8601String(),
           'Teslimtarihi': '2026-10-30',
           'Belgedurum': i,
           'Dovizid': 1,
@@ -96,7 +96,7 @@ final queued = OfflineQueueItem(
         'belgeseri': 'DPO',
         'belgeyil': 2026,
         'belgeno': '000000003',
-        'tarih': '2026-10-29',
+        'tarih': DateTime.now().toIso8601String(),
         'teslimtarihi': '2026-10-30',
         'projeid': 1,
         'plasiyerid': 1
@@ -201,6 +201,15 @@ void main() {
               final isList = screen.key.endsWith('_list');
               if (isList) {
                 if (screen.key == 'warehouse_list') {
+                  expect(find.text('1 fiş'), findsOneWidget);
+                  expect(find.byType(ErpDocumentCard), findsOneWidget);
+                  await tester.tap(find.byTooltip('Filtreler'));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.text('Tüm tarihler'));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.text('Uygula'));
+                  await tester.pumpAndSettle();
+                  expect(find.text('2 fiş'), findsOneWidget);
                   expect(find.byType(ErpDocumentCard), findsNWidgets(2));
                   await tester.tap(find.byTooltip('Belge işlemleri').first);
                   await tester.pumpAndSettle();
@@ -317,16 +326,27 @@ Future<void> captureReport(
 }
 
 Object fixture(String path) {
-  if (path.endsWith('/Ambargc') || path.endsWith('/Dat')) return documents;
-  if (path.contains('/AmbargcFull/') || path.contains('/DatFull/'))
+  if (path.endsWith('/Ambargc')) {
+    return [
+      documents.first,
+      {
+        ...documents.last,
+        'Tarih': DateTime.now().subtract(const Duration(days: 150)).toIso8601String(),
+      }
+    ];
+  }
+  if (path.endsWith('/Dat')) return documents;
+  if (path.contains('/AmbargcFull/') || path.contains('/DatFull/')) {
     return documents[0];
+  }
   if (path.contains('GetNew')) return '000000001';
-  if (path.contains('/Belgeseri/'))
+  if (path.contains('/Belgeseri/')) {
     return [
       {'Id': 1, 'Seri': 'DPO'}
     ];
+  }
   if (path.contains('/Sube')) return branches;
-  if (path.contains('/Depoadres/'))
+  if (path.contains('/Depoadres/')) {
     return [
       {
         'Id': 'address-1',
@@ -336,32 +356,39 @@ Object fixture(String path) {
         'Bolum': 'Sevkiyat'
       }
     ];
+  }
   if (path.contains('/Depo/')) return warehouses;
   if (path.contains('/Stok/AllWithoutAuth')) return [product];
-  if (RegExp(r'/Stok/(Full/|WithoutAuth/)?1$').hasMatch(path))
+  if (RegExp(r'/Stok/(Full/|WithoutAuth/)?1$').hasMatch(path)) {
     return {
       ...product,
       'Temelolcubr': {'Id': 1, 'Kod': 'AD', 'Ad': 'Adet'}
     };
-  if (path.contains('/Proje'))
+  }
+  if (path.contains('/Proje')) {
     return [
       {'Id': 1, 'Kod': 'P01', 'Ad': 'Genel', 'Tur': 3}
     ];
-  if (path.contains('/Plasiyer'))
+  }
+  if (path.contains('/Plasiyer')) {
     return [
       {'Id': 1, 'Kod': 'PL01', 'Adsoyad': 'Örnek Temsilci'}
     ];
-  if (path.contains('/Masraf'))
+  }
+  if (path.contains('/Masraf')) {
     return [
       {'Id': 1, 'Kod': 'M01', 'Ad': 'Merkez Masraf'}
     ];
-  if (path.contains('/Doviz'))
+  }
+  if (path.contains('/Doviz')) {
     return [
       {'Id': 1, 'Ad': 'Türk Lirası', 'Birim': 'TL'}
     ];
-  if (path.contains('/Olcubr'))
+  }
+  if (path.contains('/Olcubr')) {
     return [
       {'Id': 1, 'Kod': 'AD', 'Ad': 'Adet'}
     ];
+  }
   return [];
 }

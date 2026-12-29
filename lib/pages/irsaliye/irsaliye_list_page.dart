@@ -1,10 +1,9 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/widgets/document_list_actions.dart';
 import 'package:FilERP/services/ebelge/portal_service.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
-import 'package:FilERP/theme/app_theme.dart';
-import 'package:FilERP/widgets/invoice_modern_ui.dart';
 import 'package:FilERP/helpers/electronic_document_filter.dart';
 import '../../widgets/erp_page_style.dart';
 import 'package:flutter/material.dart';
@@ -32,7 +31,6 @@ class IrsaliyeListPage extends StatefulWidget {
 class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
   // ─── Renkler ─────────────────────────────────────────────
   ColorScheme get _scheme => Theme.of(context).colorScheme;
-  Color get _primary => _scheme.onSurface;
   Color get _accent => _scheme.primary;
   Color get _surface => Theme.of(context).scaffoldBackgroundColor;
 
@@ -42,6 +40,7 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
   List<IrsaliyeDto> _list = [];
   //Map<int, String>  _subeMap = {};
 
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   final _searchCtrl = TextEditingController();
   int? _durumFilter; // null=tümü, 0=taslak, 1=onaylı
   int? _eirsaliyeFilter; // null=tümü, 3=E-Belge, 1=Portal
@@ -80,6 +79,7 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
   List<IrsaliyeDto> get _filtered {
     final q = _searchCtrl.text.toLowerCase().trim();
     return _list.where((f) {
+      if (!_tarih.kapsar(f.tarih)) return false;
       final matchSearch = q.isEmpty ||
           (f.belgeserino ?? '').toLowerCase().contains(q) ||
           (f.cari?.Ad ?? '').toLowerCase().contains(q) ||
@@ -99,16 +99,19 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
 
   // ─── BUILD ───────────────────────────────────────────────
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: _durumFilter,
       electronic: _eirsaliyeFilter,
       showElectronic: true,
       onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
             _durumFilter = selection.status;
             _eirsaliyeFilter = selection.electronic;
           }));
 
   @override
   Widget build(BuildContext context) {
+    final rows = _filtered;
     return Scaffold(
       backgroundColor: _surface,
       appBar: _buildAppBar(),
@@ -116,26 +119,26 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
           ? const YetkiHatasiWidget()
           : Column(children: [
               _buildSearchBar(),
-              _buildSummaryBar(),
+              _buildSummaryBar(rows),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : RefreshIndicator(
                         onRefresh: _load,
                         color: _accent,
-                        child: _filtered.isEmpty
+                        child: rows.isEmpty
                             ? _buildEmpty()
                             : ListView.builder(
                                 padding:
                                     const EdgeInsets.fromLTRB(12, 4, 12, 100),
-                                itemCount: _filtered.length,
-                                itemBuilder: (_, i) => _buildCard(_filtered[i]),
+                                itemCount: rows.length,
+                                itemBuilder: (_, i) => _buildCard(rows[i]),
                               ),
                       ),
               ),
             ]),
       floatingActionButton: PermissionAction(
-          modules: [501],
+          modules: const [501],
           access: Access.create,
           child: FloatingActionButton.extended(
             onPressed: () async {
@@ -197,9 +200,9 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
         ),
       );
 
-  Widget _buildSummaryBar() => ErpListOverview(
+  Widget _buildSummaryBar(List<IrsaliyeDto> rows) => ErpListOverview(
         count:
-            '${_filtered.length} irsaliye • ${NumberFormatHelper.format(_filtered.fold<double>(0, (s, f) => s + (f.geneltoplam ?? 0)))} ₺',
+            '${rows.length} irsaliye • ${NumberFormatHelper.format(rows.fold<double>(0, (s, f) => s + (f.geneltoplam ?? 0)))} ₺',
       );
 
   Widget _buildCard(IrsaliyeDto f) => ErpDocumentCard(
@@ -297,7 +300,7 @@ class _IrsaliyeListPageState extends State<IrsaliyeListPage> {
               const SizedBox(width: 12),
               Expanded(
                   child: PermissionAction(
-                      modules: [501],
+                      modules: const [501],
                       access: Access.create,
                       child: ElevatedButton(
                         onPressed: () => Navigator.pop(context, true),

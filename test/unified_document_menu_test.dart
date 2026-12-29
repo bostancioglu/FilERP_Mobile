@@ -152,8 +152,10 @@ void main() {
     testWidgets(
         '${entry.key} list delete confirms then calls the document endpoint',
         (tester) async {
-      SharedPreferences.setMockInitialValues({'token_final': 'fake-token'});
-      grantAdministratorFixture();
+      final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+      final token = 'fixture.$claims.signature';
+      SharedPreferences.setMockInitialValues({'token_final': token});
+      grantAdministratorFixture(token: token);
       final writes = <http.Request>[];
       var removed = false;
       await http.runWithClient(() async {
@@ -205,7 +207,8 @@ void main() {
                                 'Id': 'doc-1',
                                 'Belgeserino': 'TEST001',
                                 'Belgedurum': 0,
-                                'Tarih': '2026-11-05',
+                                'Kayityapankulid': 17,
+                                'Tarih': DateTime.now().toIso8601String(),
                                 'Geneltoplam': 100,
                                 'Cari': {
                                   'Id': 1,

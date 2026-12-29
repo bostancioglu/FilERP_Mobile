@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:intl/intl.dart';
 
 import 'package:FilERP/config/api_config.dart';
 import 'package:FilERP/helpers/arac_yukleme_barkod_adedi.dart';
@@ -72,6 +73,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> applyDates(WidgetTester tester, String preset) async {
+    await tester.tap(find.byTooltip('Filtreler'));
+    await settle(tester);
+    await tester.ensureVisible(find.text(preset));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(preset));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Uygula'));
+    await settle(tester);
+  }
+
   for (final (label, vehicle, unload) in [
     ('Yeni Transfer', false, false),
     ('Araç Yükle', true, false),
@@ -126,6 +138,19 @@ void main() {
                 : vehicle ? '[Araç Yükle] Çevrim dışı düzenlendi'
                     : 'Çevrim dışı düzenlendi');
 
+        final oldDate = DateTime.now().subtract(const Duration(days: 150));
+        await tester.runAsync(() => offline.updateQueueItem(updated.localId, {
+          ...updated.payload,
+          'dat': {
+            ...updated.payload['dat'] as Map,
+            'tarih': oldDate.toIso8601String(),
+          },
+        }, draft: true));
+        await settle(tester);
+        expect(find.text(number), findsNothing);
+        await applyDates(tester, 'Tüm tarihler');
+        expect(find.text(number), findsOneWidget);
+
         await tester.tap(find.byTooltip('Transfer işlemleri'));
         await tester.pumpAndSettle();
         await tester.runAsync(() async {
@@ -159,6 +184,7 @@ void main() {
     var deleted = false;
     final document = {
       'Id': 'draft-1',
+      'Tarih': DateTime.now().toIso8601String(),
       'Kayityapankulid': 17,
       'Belgeserino': 'DPO-1',
       'Aciklama': '[Araç Yükle]',
@@ -175,6 +201,14 @@ void main() {
       expect(find.text('DPO-1'), findsOneWidget);
       expect(find.text('DPO-2'), findsNothing);
       expect(find.text('DPO-3'), findsNothing);
+
+      expect(find.text('DPO-OLD'), findsNothing);
+      await applyDates(tester, 'Tüm tarihler');
+      expect(find.text('DPO-OLD'), findsOneWidget);
+      expect(find.text('DPO-3'), findsNothing);
+      await applyDates(tester, 'Son 3 ay');
+      expect(find.text('DPO-OLD'), findsNothing);
+      expect(listRequests, 1);
 
       await tester.tap(find.text('Araç Yükle'));
       await settle(tester);
@@ -211,6 +245,12 @@ void main() {
                     jsonEncode({
                       'Data': [
                         if (!deleted) document,
+                        {
+                          ...document,
+                          'Id': 'old-load',
+                          'Belgeserino': 'DPO-OLD',
+                          'Tarih': DateTime.now().subtract(const Duration(days: 150)).toIso8601String(),
+                        },
                         {'Id': 'generic', 'Belgeserino': 'DPO-2', 'Belgedurum': 0},
                         {'Id': 'unload', 'Belgeserino': 'DPO-3', 'Aciklama': '[Araç Boşalt]', 'Belgedurum': 0},
                       ],
@@ -528,6 +568,7 @@ void main() {
 
   testWidgets('prints a saved local sales invoice without ERP access',
       (tester) async {
+    final date = DateTime.now().subtract(const Duration(days: 150));
     final settings = YaziciSablonService.instance;
     await settings.setFaturaFisBoslugu(ust: true, satir: 2);
     await settings.setFaturaFisBoslugu(ust: false, satir: 0);
@@ -538,7 +579,7 @@ void main() {
             'belgeno': 'Y-TEST-PRINT',
             'cariid': 12,
             'dovizid': 1,
-            'tarih': '2026-12-04T00:00:00',
+            'tarih': date.toIso8601String(),
           },
           'eskiBakiye': -100.0,
           'bakiyeCariId': 12,
@@ -574,6 +615,15 @@ void main() {
     await http.runWithClient(() async {
       await tester.pumpWidget(const MaterialApp(home: SatisFaturaListPage()));
       await settle(tester);
+      expect(find.text('Y-TEST-PRINT'), findsNothing);
+      await tester.tap(find.byTooltip('Filtreler'));
+      await settle(tester);
+      await tester.ensureVisible(find.text('Tüm tarihler'));
+      await settle(tester);
+      await tester.tap(find.text('Tüm tarihler'));
+      await settle(tester);
+      await tester.tap(find.text('Uygula'));
+      await settle(tester);
       await tester.tap(find.text('Y-TEST-PRINT'));
       await settle(tester);
       await tester.tap(find.text('Kaydet'));
@@ -588,7 +638,7 @@ void main() {
       expect(preview, startsWith('\n\n'));
       expect(preview, isNot(endsWith('\n')));
       expect(preview, contains('28003 - TEST URUN'));
-      expect(preview, contains('04.12.2026'));
+      expect(preview, contains(DateFormat('dd.MM.yyyy').format(date)));
       expect(preview, contains('48,012 kg'));
       expect(preview, contains(RegExp(r'Toplam Koli +8')));
       expect(preview, contains(RegExp(r'Eski Bakiye +100,00 TL A')));

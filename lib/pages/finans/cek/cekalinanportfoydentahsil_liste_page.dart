@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/bordro_list.dart';
 import '../../../services/finans/negotiable_collection_service.dart';
 import '../../../services/offline/offline_service.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
@@ -38,7 +40,7 @@ class _CekalinanportfoydentahsilListePageState
       : const Color(0xFF9A6700);
 
   List<CekalinanportfoydentahsilDto> _all = [];
-  List<CekalinanportfoydentahsilDto> _filtered = [];
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   bool _loading = true;
   bool _yetkiHatasi = false;
 
@@ -77,7 +79,6 @@ class _CekalinanportfoydentahsilListePageState
       if (!mounted) return;
       setState(() {
         _all = data;
-        _filtered = List.from(data);
         _loading = false;
       });
     } catch (e) {
@@ -92,20 +93,6 @@ class _CekalinanportfoydentahsilListePageState
         UiFeedback.showException(context, e);
       }
     }
-  }
-
-  void _search(String text) {
-    final s = text.toLowerCase();
-    setState(() {
-      _filtered = s.isEmpty
-          ? List.from(_all)
-          : _all
-              .where((c) =>
-                  (c.KasaAd ?? '').toLowerCase().contains(s) ||
-                  (c.BankahesapAd ?? '').toLowerCase().contains(s) ||
-                  (c.Belgeserino ?? '').toLowerCase().contains(s))
-              .toList();
-    });
   }
 
   Future<void> _delete(CekalinanportfoydentahsilDto c) async {
@@ -147,11 +134,17 @@ class _CekalinanportfoydentahsilListePageState
           ? const YetkiHatasiWidget()
           : _loading
               ? const Center(child: CircularProgressIndicator())
-              : Column(children: [
-                  _buildSearchBar(),
-                  _buildCountHeader(),
-                  Expanded(child: _buildList()),
-                ]),
+              : BordroList<CekalinanportfoydentahsilDto>(
+                  records: _all,
+                  search: _searchCtrl,
+                  hint: 'Kasa, banka veya belge no...',
+                  emptyMessage: 'Henüz tahsil kaydı yok',
+                  range: _tarih,
+                  onRangeChanged: (value) => setState(() => _tarih = value),
+                  dateOf: (c) => c.Tarih,
+                  searchFields: (c) => [c.KasaAd, c.BankahesapAd, c.Belgeserino],
+                  buildCard: _buildCard,
+                ),
       floatingActionButton: PermissionAction(
           modules: [1011],
           access: Access.create,
@@ -197,71 +190,6 @@ class _CekalinanportfoydentahsilListePageState
         bottom: PreferredSize(
             preferredSize: const Size.fromHeight(1),
             child: Container(height: 1, color: _scheme.surfaceContainerLow)),
-      );
-
-  Widget _buildSearchBar() => Container(
-        color: _scheme.surface,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-        child: TextField(
-          controller: _searchCtrl,
-          onChanged: _search,
-          style: TextStyle(fontFamily: 'Roboto', fontSize: 14, color: _kDark),
-          decoration: InputDecoration(
-            hintText: 'Kasa, banka veya belge no...',
-            hintStyle: TextStyle(
-                fontFamily: 'Roboto',
-                fontSize: 13,
-                color: _scheme.onSurfaceVariant),
-            prefixIcon: Icon(Icons.search_rounded,
-                color: _scheme.onSurfaceVariant, size: 20),
-            suffixIcon: _searchCtrl.text.isNotEmpty
-                ? IconButton(
-                    icon: Icon(Icons.close_rounded,
-                        size: 18, color: _scheme.onSurfaceVariant),
-                    onPressed: () {
-                      _searchCtrl.clear();
-                      _search('');
-                    })
-                : null,
-            filled: true,
-            fillColor: _kBg,
-            contentPadding:
-                const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-            border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none),
-            enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none),
-          ),
-        ),
-      );
-
-  Widget _buildCountHeader() => ErpListOverview(
-      count: _searchCtrl.text.isNotEmpty
-          ? '${_filtered.length} sonuç bulundu'
-          : '${_all.length} bordro');
-
-  Widget _buildList() {
-    if (_filtered.isEmpty) return _buildEmptyState();
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-      itemCount: _filtered.length,
-      itemBuilder: (_, i) => _buildCard(_filtered[i]),
-    );
-  }
-
-  Widget _buildEmptyState() => Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.savings_outlined, size: 64, color: _scheme.outlineVariant),
-          const SizedBox(height: 12),
-          Text('Henüz tahsil kaydı yok',
-              style: TextStyle(
-                  fontFamily: 'Roboto',
-                  fontSize: 15,
-                  color: _scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500)),
-        ]),
       );
 
   Widget _buildCard(CekalinanportfoydentahsilDto c) {

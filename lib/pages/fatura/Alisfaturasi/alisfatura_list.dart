@@ -1,7 +1,6 @@
-import 'alisfatura_ekle_page.dart';
+import '../../../models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/widgets/document_list_actions.dart';
-import 'package:FilERP/services/ebelge/portal_service.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import 'package:FilERP/helpers/electronic_document_filter.dart';
@@ -35,7 +34,6 @@ class AlisFaturaList extends StatefulWidget {
 class _AlisFaturaListState extends State<AlisFaturaList> {
   bool get _modern => ErpDesignStyle.modern(context);
   ColorScheme get _scheme => Theme.of(context).colorScheme;
-  Color get _primary => _scheme.onSurface;
   Color get _accent => _scheme.primary;
   Color get _surface => Theme.of(context).scaffoldBackgroundColor;
 
@@ -44,6 +42,7 @@ class _AlisFaturaListState extends State<AlisFaturaList> {
   bool _yetkiHatasi = false;
   List<FaturaListDto> list = [];
   final TextEditingController searchCtrl = TextEditingController();
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   int? belgeDurumFilter;
   int? efaturaFilter; // null=tümü, 3=E-Belge, 1=Portala Gönderildi
 
@@ -65,20 +64,26 @@ class _AlisFaturaListState extends State<AlisFaturaList> {
     super.dispose();
   }
 
+  int _loadRevision = 0;
+
   Future<void> load() async {
+    if (!mounted) return;
+    final revision = ++_loadRevision;
     setState(() => loading = true);
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString("token_final") ?? "";
-      list = await service.getAlisFaturaList(token);
+      final rows = await service.getAlisFaturaList(token, tarih: _tarih);
+      if (mounted && revision == _loadRevision) list = rows;
     } catch (e) {
+      if (!mounted || revision != _loadRevision) return;
       if (e is YetkiHatasi) {
         if (mounted) setState(() => _yetkiHatasi = true);
       } else {
         if (mounted) UiFeedback.showException(context, e);
       }
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted && revision == _loadRevision) setState(() => loading = false);
     }
   }
 
@@ -110,13 +115,21 @@ class _AlisFaturaListState extends State<AlisFaturaList> {
   }
 
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: belgeDurumFilter,
       electronic: efaturaFilter,
       showElectronic: true,
-      onApply: (selection) => setState(() {
-            belgeDurumFilter = selection.status;
-            efaturaFilter = selection.electronic;
-          }));
+      onApply: (selection) {
+        final range = selection.dateRange!;
+        final changed = range.baslangic != _tarih.baslangic || range.bitis != _tarih.bitis;
+        setState(() {
+          belgeDurumFilter = selection.status;
+          efaturaFilter = selection.electronic;
+          _tarih = range;
+          if (changed) list = [];
+        });
+        if (changed) load();
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -169,7 +182,7 @@ class _AlisFaturaListState extends State<AlisFaturaList> {
               ],
             ),
       floatingActionButton: PermissionAction(
-          modules: [302],
+          modules: const [302],
           access: Access.create,
           child: FloatingActionButton.extended(
             onPressed: () async {

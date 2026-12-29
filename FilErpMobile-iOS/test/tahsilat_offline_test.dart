@@ -62,10 +62,10 @@ void main() {
     await storage.delete(recursive: true);
   });
 
-  Future<void> queue(double amount, {OfflineQueueItem? previous}) async {
+  Future<void> queue(double amount, {OfflineQueueItem? previous, DateTime? date}) async {
     final body = {
       'Belgeyil': 2026,
-      'Tarih': DateTime.now().toIso8601String(),
+      'Tarih': (date ?? DateTime.now()).toIso8601String(),
       'Plasiyerid': 6,
       'Islembelgeid': documentId,
       'Tahsilattutari': amount,
@@ -254,6 +254,40 @@ void main() {
         service.queuedRecord(updated.key, updated.value).Tahsilattutari, 150);
     await offline.deleteItem(entry.value.localId);
     expect(service.queuedItems(), isEmpty);
+  });
+
+  testWidgets('tahsilat tarih aralığı çevrim dışı kayıtlara da uygulanır', (tester) async {
+    await tester.runAsync(() => queue(120, date: DateTime.now().subtract(const Duration(days: 150))));
+    await tester.pumpWidget(const MaterialApp(
+      home: TahsilatListePage(
+        kaynakBelge: TahsilatKaynakBelge(
+          belgeId: documentId,
+          belgeturu: 3,
+          cariid: 4,
+          dovizid: 1,
+          projeid: 2,
+          plasiyerid: 3,
+          toplamTutar: 250,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Gönderim bekliyor'), findsNothing);
+    expect(find.textContaining('Toplam 0,00'), findsOneWidget);
+    expect(find.text('130,00'), findsOneWidget);
+    await tester.tap(find.byTooltip('Filtreler'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Son 3 ay')).selected, isTrue);
+    for (final label in ['Tüm tarihler', 'Uygula']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.textContaining('Gönderim bekliyor'), findsOneWidget);
+    expect(find.textContaining('Toplam 120'), findsOneWidget);
+    expect(find.text('130,00'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('creates a linked cash receipt from cached choices in the UI',

@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
 import '../../../widgets/erp_page_style.dart';
@@ -51,7 +53,14 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
   Color get _kRed => Theme.of(context).colorScheme.primary;
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _background => Theme.of(context).scaffoldBackgroundColor;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
+  List<KasahareketDto> _all = [];
   List<KasahareketDto> _hareketler = [];
+
+  void _filterByDate() {
+    _hareketler = _all.where((row) => _tarih.kapsar(row.Tarih)).toList();
+  }
+
   bool _loading = true;
   bool _yetkiHatasi = false;
 
@@ -75,7 +84,8 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
           (b.Tarih ?? DateTime(1900)).compareTo(a.Tarih ?? DateTime(1900)));
       if (!mounted) return;
       setState(() {
-        _hareketler = data;
+        _all = data;
+        _filterByDate();
         _loading = false;
       });
     } catch (e) {
@@ -129,6 +139,7 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(widget.kasaAdi,
+              maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontWeight: FontWeight.bold,
@@ -138,6 +149,7 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
             widget.kasaKodu != null
                 ? "Kasa Hareketleri • ${widget.kasaKodu}"
                 : "Kasa Hareketleri",
+            maxLines: 1, overflow: TextOverflow.ellipsis,
             style: TextStyle(
                 fontFamily: 'Roboto',
                 fontSize: 11,
@@ -146,6 +158,15 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
         ],
       ),
       actions: [
+        DocumentFilterButton(
+          status: null,
+          showStatus: false,
+          dateRange: _tarih,
+          onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
+            _filterByDate();
+          }),
+        ),
         IconButton(
           tooltip: "Yenile",
           icon: Icon(Icons.refresh_rounded, color: _scheme.onSurface),
@@ -232,7 +253,9 @@ class _KasahareketListePageState extends State<KasahareketListePage> {
           Icon(Icons.receipt_long_outlined,
               size: 64, color: _scheme.outlineVariant),
           SizedBox(height: 16),
-          Text("Bu kasaya ait hareket bulunamadı",
+          Text(_all.isEmpty
+              ? 'Bu kasaya ait hareket bulunamadı'
+              : 'Seçilen dönemde hareket yok',
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 15,

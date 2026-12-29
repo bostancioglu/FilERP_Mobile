@@ -15,12 +15,19 @@ class RaporAktarService {
   static final _moneyFmt = NumberFormat('#,##0.00', 'tr_TR');
   static final _miktarFmt = NumberFormat('#,##0.####', 'tr_TR');
 
+  static String _period(DateTime? start, DateTime? end) {
+    if (start == null && end == null) return 'Tüm tarihler';
+    if (start == null) return '${_dateFmt.format(end!)} ve öncesi';
+    if (end == null) return '${_dateFmt.format(start)} ve sonrası';
+    return '${_dateFmt.format(start)} - ${_dateFmt.format(end)}';
+  }
+
   // ─── STOK HAREKET ────────────────────────────────────────
 
   static Future<void> stokExcel(
     BuildContext context,
     List<ViewStokhareket> data,
-    DateTime tarih1, DateTime tarih2,
+    DateTime? tarih1, DateTime? tarih2,
   ) async {
     final excel = Excel.createExcel();
     final sheet = excel['Stok Hareketleri'];
@@ -96,18 +103,18 @@ class RaporAktarService {
 
     final bytes = excel.encode()!;
     final dir   = await getTemporaryDirectory();
-    final file  = File('${dir.path}/stok_hareket_${_dateFmt.format(tarih1)}_${_dateFmt.format(tarih2)}.xlsx');
+    final file  = File('${dir.path}/stok_hareket_${tarih1 == null ? 'baslangic' : _dateFmt.format(tarih1)}_${tarih2 == null ? 'tumu' : _dateFmt.format(tarih2)}.xlsx');
     await file.writeAsBytes(bytes);
 
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Stok Hareket Raporu',
-        text: '${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}');
+        text: _period(tarih1, tarih2));
   }
 
   static Future<void> stokPdf(
     BuildContext context,
     List<ViewStokhareket> data,
-    DateTime tarih1, DateTime tarih2,
+    DateTime? tarih1, DateTime? tarih2,
   ) async {
     final doc  = pw.Document();
     final font = pw.Font.helvetica();
@@ -137,7 +144,7 @@ class RaporAktarService {
             child: pw.Row(children: [
               pw.Expanded(child: pw.Text('Stok Hareket Raporu',
                   style: pw.TextStyle(font: bold, fontSize: 16, color: PdfColors.white))),
-              pw.Text('${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}',
+              pw.Text(_period(tarih1, tarih2),
                   style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex("#FFFFFFB2"))),
             ]),
           ),
@@ -220,11 +227,11 @@ class RaporAktarService {
 
     final bytes = await doc.save();
     final dir  = await getTemporaryDirectory();
-    final file = File('${dir.path}/stok_hareket_${_dateFmt.format(tarih1)}_${_dateFmt.format(tarih2)}.pdf');
+    final file = File('${dir.path}/stok_hareket_${tarih1 == null ? 'baslangic' : _dateFmt.format(tarih1)}_${tarih2 == null ? 'tumu' : _dateFmt.format(tarih2)}.pdf');
     await file.writeAsBytes(bytes);
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Stok Hareket Raporu PDF',
-        text: '${_dateFmt.format(tarih1)} - ${_dateFmt.format(tarih2)}');
+        text: _period(tarih1, tarih2));
   }
 
   // ─── CARİ HAREKET ────────────────────────────────────────
@@ -303,7 +310,7 @@ class RaporAktarService {
 
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Cari Hareket Raporu',
-        text: '${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}');
+        text: _period(tarih1, tarih2));
   }
 
   static Future<void> cariPdf(
@@ -342,7 +349,7 @@ class RaporAktarService {
                 if (cariIsim != null)
                   pw.Expanded(child: pw.Text(cariIsim,
                       style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex("#FFFFFFB2")))),
-                pw.Text('${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}',
+                pw.Text(_period(tarih1, tarih2),
                     style: pw.TextStyle(font: font, fontSize: 11, color: PdfColor.fromHex("#FFFFFFB2"))),
               ]),
             ]),
@@ -427,6 +434,6 @@ class RaporAktarService {
     await file.writeAsBytes(bytes);
     await Share.shareXFiles([XFile(file.path)],
         subject: 'Cari Hareket Raporu PDF',
-        text: '${tarih1 == null ? 'Başlangıç' : _dateFmt.format(tarih1)} - ${tarih2 == null ? 'Tüm tarihler' : _dateFmt.format(tarih2)}');
+        text: _period(tarih1, tarih2));
   }
 }

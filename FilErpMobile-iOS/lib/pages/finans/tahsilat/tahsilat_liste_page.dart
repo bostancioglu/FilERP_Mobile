@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/fatura_tarih_filtresi.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../widgets/erp_page_style.dart';
@@ -11,7 +13,6 @@ import '../../../services/auth/operation_visibility.dart';
 import '../../../models/entities/finans/tahsilat/tahsilat_dto.dart';
 import '../../../helpers/response.dart';
 import '../../../helpers/ui_feedback.dart';
-import '../../../helpers/kullanici_plasiyer_helper.dart';
 import '../../../helpers/tahsilat_couples.dart';
 import '../../../widgets/yetki_hatasi_widget.dart';
 import 'tahsilat_ekle_page.dart';
@@ -53,18 +54,16 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
   int? _filtreTip;
   String? _filtreParabirimi;
   String? _filtreCariAd;
-  DateTime? _filtreBaslangic;
-  DateTime? _filtreBitis;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
 
   double get _toplamTutar =>
       _filtered.fold(0.0, (s, e) => s + (e.Tahsilattutari ?? 0.0));
 
+  bool get _digerFiltrelerAktif =>
+      _filtreTip != null || _filtreParabirimi != null || _filtreCariAd != null;
+
   bool get _filtreAktif =>
-      _filtreTip != null ||
-      _filtreParabirimi != null ||
-      _filtreCariAd != null ||
-      _filtreBaslangic != null ||
-      _filtreBitis != null;
+      _digerFiltrelerAktif || _tarih.baslangic != null || _tarih.bitis != null;
 
   List<String> get _parabirimleri =>
       (_all.map((e) => e.DovizBirim).whereType<String>().toSet().toList())
@@ -79,18 +78,7 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
     _offline.isOnline.addListener(_reload);
     _offline.offlineMode.addListener(_reload);
     _offline.isSyncing.addListener(_onSyncChanged);
-    _plasiyerBugunFiltresi().then((_) => _load());
-  }
-
-  /// Plasiyer kullanıcıda liste önce "bugün" filtresiyle açılır (filtre ayarından değiştirilebilir).
-  /// Belgeye bağlı (kaynak belge) listede uygulanmaz.
-  Future<void> _plasiyerBugunFiltresi() async {
-    if (widget.kaynakBelge != null) return;
-    final kp = await KullaniciPlasiyerHelper.getir();
-    if (!kp.kilitli) return;
-    final now = DateTime.now();
-    _filtreBaslangic = DateTime(now.year, now.month, now.day);
-    _filtreBitis = _filtreBaslangic;
+    _load();
   }
 
   @override
@@ -175,20 +163,15 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
       _filtered = _all.where((e) {
         if (s.isNotEmpty &&
             !((e.CariAd ?? '').toLowerCase().contains(s) ||
-                (e.Belgeserino ?? '').toLowerCase().contains(s))) return false;
+                (e.Belgeserino ?? '').toLowerCase().contains(s))) {
+          return false;
+        }
         if (_filtreTip != null && e.Tip != _filtreTip) return false;
-        if (_filtreParabirimi != null && e.DovizBirim != _filtreParabirimi)
+        if (_filtreParabirimi != null && e.DovizBirim != _filtreParabirimi) {
           return false;
+        }
         if (_filtreCariAd != null && e.CariAd != _filtreCariAd) return false;
-        if (_filtreBaslangic != null &&
-            (e.Tarih == null || e.Tarih!.isBefore(_filtreBaslangic!)))
-          return false;
-        if (_filtreBitis != null &&
-            (e.Tarih == null ||
-                e.Tarih!.isAfter(_filtreBitis!
-                    .add(const Duration(hours: 23, minutes: 59, seconds: 59)))))
-          return false;
-        return true;
+        return _tarih.kapsar(e.Tarih);
       }).toList();
     });
   }
@@ -200,8 +183,6 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
       _filtreTip = null;
       _filtreParabirimi = null;
       _filtreCariAd = null;
-      _filtreBaslangic = null;
-      _filtreBitis = null;
     });
     _applyFilters();
   }
@@ -210,19 +191,20 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
     int? tip = _filtreTip;
     String? birim = _filtreParabirimi;
     String? cari = _filtreCariAd;
-    DateTime? bas = _filtreBaslangic;
-    DateTime? bit = _filtreBitis;
+    var range = _tarih;
 
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: _scheme.surface,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => Padding(
-          padding:
-              EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(ctx).bottom +
+                  MediaQuery.paddingOf(ctx).bottom),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
             child:
@@ -307,17 +289,10 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                 ),
               ],
               const SizedBox(height: 16),
-              _filtreBaslik('Tarih Aralığı'),
-              const SizedBox(height: 8),
-              Row(children: [
-                Expanded(
-                    child: _filtreDateField(
-                        'Başlangıç', bas, (d) => setSheetState(() => bas = d))),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: _filtreDateField(
-                        'Bitiş', bit, (d) => setSheetState(() => bit = d))),
-              ]),
+              FaturaTarihFiltresi(
+                range: range,
+                onChanged: (value) => setSheetState(() => range = value),
+              ),
               const SizedBox(height: 20),
               Row(children: [
                 Expanded(
@@ -326,15 +301,14 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                       tip = null;
                       birim = null;
                       cari = null;
-                      bas = null;
-                      bit = null;
+                      range = FaturaTarihAraligi.sonUcAy();
                     }),
                     style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         side: BorderSide(color: _scheme.outlineVariant),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10))),
-                    child: Text('Temizle',
+                    child: Text('Sıfırla',
                         style: TextStyle(
                             fontFamily: 'Roboto',
                             fontSize: 13,
@@ -345,13 +319,12 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: ElevatedButton(
-                    onPressed: () {
+                    onPressed: !range.gecerli ? null : () {
                       setState(() {
                         _filtreTip = tip;
                         _filtreParabirimi = birim;
                         _filtreCariAd = cari;
-                        _filtreBaslangic = bas;
-                        _filtreBitis = bit;
+                        _tarih = range;
                       });
                       _applyFilters();
                       Navigator.pop(ctx);
@@ -404,45 +377,6 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                   fontWeight: FontWeight.w600,
                   color:
                       selected ? _scheme.onPrimary : _scheme.onSurfaceVariant)),
-        ),
-      );
-
-  Widget _filtreDateField(
-          String label, DateTime? value, ValueChanged<DateTime?> onChanged) =>
-      InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () async {
-          final picked = await showDatePicker(
-            context: context,
-            initialDate: value ?? DateTime.now(),
-            firstDate: DateTime(2000),
-            lastDate: DateTime(2100),
-          );
-          onChanged(picked);
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
-          decoration: BoxDecoration(
-              border: Border.all(color: _scheme.outlineVariant),
-              borderRadius: BorderRadius.circular(10)),
-          child: Row(children: [
-            Icon(Icons.calendar_today_rounded,
-                size: 14, color: _scheme.onSurfaceVariant),
-            const SizedBox(width: 7),
-            Expanded(
-                child: Text(value != null ? _dateFmt.format(value) : label,
-                    style: TextStyle(
-                        fontFamily: 'Roboto',
-                        fontSize: 12.5,
-                        color: value != null
-                            ? _scheme.onSurface
-                            : _scheme.onSurfaceVariant))),
-            if (value != null)
-              GestureDetector(
-                  onTap: () => onChanged(null),
-                  child: Icon(Icons.close_rounded,
-                      size: 14, color: _scheme.onSurfaceVariant)),
-          ]),
         ),
       );
 
@@ -506,7 +440,7 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                       Expanded(child: _buildList()),
                     ]),
       floatingActionButton: PermissionAction(
-          modules: [1025],
+          modules: const [1025],
           access: Access.create,
           child: FloatingActionButton.extended(
             backgroundColor: _scheme.primary,
@@ -682,6 +616,7 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                         ? _scheme.onPrimary
                         : _scheme.onSurfaceVariant,
                     size: 19),
+                tooltip: 'Filtreler',
                 onPressed: _openFiltreSheet,
               ),
             ),
@@ -727,7 +662,7 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                     fontWeight: FontWeight.w700,
                     color: _kGreen)),
           ]),
-          if (_filtreAktif) ...[
+          if (_digerFiltrelerAktif) ...[
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
@@ -752,20 +687,9 @@ class _TahsilatListePageState extends State<TahsilatListePage> {
                         setState(() => _filtreCariAd = null);
                         _applyFilters();
                       }),
-                    if (_filtreBaslangic != null || _filtreBitis != null)
-                      _aktifFiltreChip(
-                        '${_filtreBaslangic != null ? _dateFmt.format(_filtreBaslangic!) : '…'} - ${_filtreBitis != null ? _dateFmt.format(_filtreBitis!) : '…'}',
-                        () {
-                          setState(() {
-                            _filtreBaslangic = null;
-                            _filtreBitis = null;
-                          });
-                          _applyFilters();
-                        },
-                      ),
                     GestureDetector(
                       onTap: _clearFiltre,
-                      child: Text('Tümünü temizle',
+                      child: Text('Diğer filtreleri temizle',
                           style: TextStyle(
                               fontFamily: 'Roboto',
                               fontSize: 10.5,

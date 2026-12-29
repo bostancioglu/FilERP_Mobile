@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/fatura_tarih_filtresi.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../widgets/erp_page_style.dart';
 import 'package:flutter/material.dart';
@@ -64,8 +66,9 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   ProjeDto? _seciliProje;
   DovizDto? _seciliDoviz;
   List<DovizDto> _dovizler = [];
-  DateTime? _tarih1;
-  DateTime? _tarih2;
+  FaturaTarihAraligi _range = FaturaTarihAraligi.sonUcAy();
+  DateTime? get _tarih1 => _range.baslangic;
+  DateTime? get _tarih2 => _range.bitis;
 
   final _dateFmt = DateFormat('dd.MM.yyyy');
   final _moneyFmt = NumberFormat('#,##0.00', 'tr_TR');
@@ -73,12 +76,14 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   @override
   void initState() {
     super.initState();
-    _tarih1 = widget.baslangicTarih1;
-    _tarih2 = widget.baslangicTarih2;
+    if (widget.baslangicTarih1 != null || widget.baslangicTarih2 != null) {
+      _range =
+          FaturaTarihAraligi(widget.baslangicTarih1, widget.baslangicTarih2);
+    }
     _seciliCari = widget.baslangicCari;
     _seciliDoviz = widget.baslangicDoviz;
     _loadLookups().then((_) {
-      if (widget.baslangicCari != null && mounted) _sorgula();
+      if (mounted) _sorgula();
     });
   }
 
@@ -110,7 +115,11 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
   }
 
   Future<void> _sorgula() async {
-    setState(() => _querying = true);
+    if (_querying || !mounted) return;
+    setState(() {
+      _querying = true;
+      _data = [];
+    });
     try {
       final session = AuthorizationSession.instance;
       final revision = session.revision;
@@ -142,26 +151,28 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
       _tarih1 != null ||
       _tarih2 != null;
 
-  String get _tarihOzeti {
-    final ilk = _tarih1;
-    final son = _tarih2;
-    if (ilk == null && son == null) return 'Tüm tarihler';
-    return "${ilk == null ? 'Başlangıç' : _dateFmt.format(ilk)} - "
-        "${son == null ? 'Tüm zamanlar' : _dateFmt.format(son)}";
-  }
-
   void _showFiltreSheet() {
+    var range = _range;
+    var cari = _seciliCari;
+    var proje = _seciliProje;
+    var doviz = _seciliDoviz;
     showModalBottomSheet(
+      useSafeArea: true,
+      showDragHandle: false,
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: _scheme.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (_) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Container(
-          decoration: BoxDecoration(
-              color: _scheme.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
-              16, 0, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              16,
+              0,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom +
+                  MediaQuery.paddingOf(ctx).bottom +
+                  16),
           child: SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
@@ -177,45 +188,31 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                       fontFamily: 'Roboto',
                       fontSize: 18,
                       fontWeight: FontWeight.bold)),
-              if (_herhangiFiltre)
-                TextButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _seciliCari = null;
-                      _seciliProje = null;
-                      _seciliDoviz = null;
-                      _tarih1 = null;
-                      _tarih2 = null;
-                    });
-                    setSheetState(() {});
-                  },
-                  icon: Icon(Icons.clear_all_rounded, size: 16),
-                  label: Text("Temizle",
-                      style: TextStyle(fontFamily: 'Roboto', fontSize: 13)),
-                  style: TextButton.styleFrom(
-                      foregroundColor: Colors.red.shade600),
-                ),
+              TextButton.icon(
+                onPressed: () => setSheetState(() {
+                  range = FaturaTarihAraligi.sonUcAy();
+                  cari = null;
+                  proje = null;
+                  doviz = null;
+                }),
+                icon: Icon(Icons.clear_all_rounded, size: 16),
+                label: Text("Sıfırla",
+                    style: TextStyle(fontFamily: 'Roboto', fontSize: 13)),
+                style:
+                    TextButton.styleFrom(foregroundColor: Colors.red.shade600),
+              ),
             ]),
             Divider(),
             SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                  child: _tarihSecici("Başlangıç", _tarih1, (d) {
-                setState(() => _tarih1 = d);
-                setSheetState(() {});
-              })),
-              SizedBox(width: 8),
-              Expanded(
-                  child: _tarihSecici("Bitiş", _tarih2, (d) {
-                setState(() => _tarih2 = d);
-                setSheetState(() {});
-              })),
-            ]),
+            FaturaTarihFiltresi(
+              range: range,
+              onChanged: (value) => setSheetState(() => range = value),
+            ),
             SizedBox(height: 12),
             _sheetSecici(
               label: "Cari",
-              value: _seciliCari != null
-                  ? "${_seciliCari!.Kod ?? ''} - ${_seciliCari!.Ad ?? ''}"
+              value: cari != null
+                  ? "${cari!.Kod ?? ''} - ${cari!.Ad ?? ''}"
                   : null,
               icon: Icons.business_outlined,
               onTap: () async {
@@ -226,28 +223,27 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                     _cariler = await CariService().getCariler(token);
                   } catch (_) {}
                 }
+                if (!ctx.mounted) return;
                 final s = await showErpSelector<CariDtoLite>(
-                    context: context,
+                    context: ctx,
                     title: "Cari Seç",
                     hintText: "Cari adı veya kodu",
                     items: _cariler,
                     itemText: (c) => "${c.Kod ?? ''} - ${c.Ad ?? ''}");
-                if (s != null) {
-                  setState(() => _seciliCari = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => cari = s);
                 }
               },
-              onClear: _seciliCari != null
+              onClear: cari != null
                   ? () {
-                      setState(() => _seciliCari = null);
-                      setSheetState(() {});
+                      setSheetState(() => cari = null);
                     }
                   : null,
             ),
             SizedBox(height: 10),
             _sheetSecici(
               label: "Proje",
-              value: _seciliProje?.kod,
+              value: proje?.kod,
               icon: Icons.folder_outlined,
               onTap: () async {
                 final s = await showErpSelector<ProjeDto>(
@@ -256,23 +252,21 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                     hintText: "Proje adı veya kodu",
                     items: _projeler,
                     itemText: (p) => "${p.kod ?? ''} - ${p.ad ?? ''}");
-                if (s != null) {
-                  setState(() => _seciliProje = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => proje = s);
                 }
               },
-              onClear: _seciliProje != null
+              onClear: proje != null
                   ? () {
-                      setState(() => _seciliProje = null);
-                      setSheetState(() {});
+                      setSheetState(() => proje = null);
                     }
                   : null,
             ),
             SizedBox(height: 10),
             _sheetSecici(
               label: "Para Birimi",
-              value: _seciliDoviz != null
-                  ? "${_seciliDoviz!.Birim ?? ''} - ${_seciliDoviz!.Ad ?? ''}"
+              value: doviz != null
+                  ? "${doviz!.Birim ?? ''} - ${doviz!.Ad ?? ''}"
                   : null,
               icon: Icons.currency_exchange_rounded,
               onTap: () async {
@@ -282,15 +276,13 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                     hintText: "Birim veya ad",
                     items: _dovizler,
                     itemText: (d) => "${d.Birim ?? ''} - ${d.Ad ?? ''}");
-                if (s != null) {
-                  setState(() => _seciliDoviz = s);
-                  setSheetState(() {});
+                if (s != null && ctx.mounted) {
+                  setSheetState(() => doviz = s);
                 }
               },
-              onClear: _seciliDoviz != null
+              onClear: doviz != null
                   ? () {
-                      setState(() => _seciliDoviz = null);
-                      setSheetState(() {});
+                      setSheetState(() => doviz = null);
                     }
                   : null,
             ),
@@ -298,9 +290,13 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
             SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: _querying
+                  onPressed: !range.gecerli
                       ? null
                       : () {
+                          _range = range;
+                          _seciliCari = cari;
+                          _seciliProje = proje;
+                          _seciliDoviz = doviz;
                           Navigator.pop(ctx);
                           _sorgula();
                         },
@@ -311,7 +307,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12))),
                   icon: Icon(Icons.search_rounded, size: 20),
-                  label: Text("Sorgula",
+                  label: Text("Uygula",
                       style: TextStyle(
                           fontFamily: 'Roboto',
                           fontWeight: FontWeight.bold,
@@ -418,8 +414,9 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                               : '${_seciliCari!.Kod ?? ''} - ${_seciliCari!.Ad ?? ''}');
                     }
                   } catch (e) {
-                    if (mounted)
+                    if (context.mounted) {
                       UiFeedback.showError(context, 'Aktarım hatası: $e');
+                    }
                   }
                 },
                 itemBuilder: (_) => [
@@ -430,7 +427,7 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
             IconButton(
                 icon: Icon(Icons.tune_rounded),
                 tooltip: "Filtreler",
-                onPressed: _showFiltreSheet),
+                onPressed: _loading || _querying ? null : _showFiltreSheet),
             if (_herhangiFiltre)
               Positioned(
                   right: 6,
@@ -453,42 +450,13 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                         strokeWidth: 2, color: _scheme.primary))
                 : Icon(Icons.search_rounded),
             tooltip: 'Sorgula',
-            onPressed: _querying ? null : _sorgula,
+            onPressed: _loading || _querying ? null : _sorgula,
           ),
         ],
       ),
       body: _loading
           ? Center(child: CircularProgressIndicator())
           : Column(children: [
-              // Tarih şeridi
-              GestureDetector(
-                onTap: _showFiltreSheet,
-                child: Container(
-                  color: _scheme.surface,
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Row(children: [
-                    Icon(Icons.date_range_rounded,
-                        size: 15, color: _scheme.onSurfaceVariant),
-                    SizedBox(width: 6),
-                    Expanded(
-                      child: Text(_tarihOzeti,
-                          style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: _scheme.onSurface)),
-                    ),
-                    if (_seciliCari != null)
-                      Text(_seciliCari!.Kod ?? '',
-                          style: TextStyle(
-                              fontFamily: 'Roboto',
-                              fontSize: 11,
-                              color: _scheme.onSurfaceVariant)),
-                    SizedBox(width: 4),
-                    Icon(Icons.expand_more_rounded,
-                        size: 16, color: _scheme.onSurfaceVariant),
-                  ]),
-                ),
-              ),
               if (_data.isNotEmpty) _buildOzetBar(),
               Expanded(
                   child: _querying
@@ -835,22 +803,12 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
         Icon(Icons.account_balance_wallet_outlined,
             size: 64, color: _scheme.outlineVariant),
         SizedBox(height: 12),
-        Text("Henüz sorgu yapılmadı",
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                color: _scheme.onSurfaceVariant,
-                fontSize: 15,
-                fontWeight: FontWeight.w500)),
-        SizedBox(height: 8),
-        Text(
-            _tarihOzeti,
-            style: TextStyle(
-                fontFamily: 'Roboto',
-                color: _scheme.onSurfaceVariant,
-                fontSize: 13)),
+        Text("Seçilen filtrelere uygun hareket bulunamadı.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: _scheme.onSurfaceVariant, fontSize: 15)),
         SizedBox(height: 12),
         ElevatedButton.icon(
-          onPressed: _querying ? null : _sorgula,
+          onPressed: _loading || _querying ? null : _sorgula,
           style: ElevatedButton.styleFrom(
               backgroundColor: _primary,
               foregroundColor: _scheme.onPrimary,
@@ -863,45 +821,4 @@ class _CariHareketRaporuState extends State<CariHareketRaporu> {
                   TextStyle(fontFamily: 'Roboto', fontWeight: FontWeight.bold)),
         ),
       ]));
-
-  // ─── YARDIMCI WİDGETLER ──────────────────────────────────
-  Widget _tarihSecici(
-      String label, DateTime? tarih, ValueChanged<DateTime> onChanged) {
-    return InkWell(
-      onTap: () async {
-        final d = await showDatePicker(
-            context: context,
-            initialDate: tarih ?? DateTime.now(),
-            firstDate: DateTime(2000),
-            lastDate: DateTime(2100));
-        if (d != null) onChanged(d);
-      },
-      child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: _scheme.outlineVariant),
-            color: _scheme.surfaceContainerLow),
-        child: Row(children: [
-          Icon(Icons.calendar_today_outlined,
-              size: 14, color: _primary.withOpacity(0.7)),
-          SizedBox(width: 6),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label,
-                style: TextStyle(
-                    fontFamily: 'Roboto',
-                    fontSize: 9,
-                    color: _scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600)),
-            Text(tarih == null ? 'Seçiniz' : _dateFmt.format(tarih),
-                style: TextStyle(
-                    fontFamily: 'Roboto',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: _primary)),
-          ]),
-        ]),
-      ),
-    );
-  }
 }

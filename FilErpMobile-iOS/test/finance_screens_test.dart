@@ -210,7 +210,11 @@ void main() {
       for (final screen in screens.entries) {
         testWidgets('${screen.key} ${design.name}_${brightness.name}',
             (tester) async {
-          SharedPreferences.setMockInitialValues({});
+          final isMovement = screen.key.endsWith('_movements');
+          final claims = base64Url.encode(utf8.encode('{"G127-134H-4323":17}'));
+          SharedPreferences.setMockInitialValues({
+            if (isMovement) 'token_final': 'fixture.$claims.signature',
+          });
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -246,6 +250,28 @@ void main() {
               expect(find.byType(CircularProgressIndicator), findsNothing);
               await captureScreen(tester, capture,
                   '${screen.key}_${design.name}_${brightness.name}');
+              if (isMovement) {
+                expect(find.text('12.500,00'), findsWidgets);
+                expect(find.text('1.690,00'), findsNothing);
+                Future<void> applyDates(String choice) async {
+                  await tester.tap(find.byTooltip('Filtreler'));
+                  await tester.pumpAndSettle();
+                  expect(find.text('Belge Durumu'), findsNothing);
+                  await tester.ensureVisible(find.text(choice));
+                  await tester.tap(find.text(choice));
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.text('Uygula'));
+                  await tester.pumpAndSettle();
+                }
+
+                await applyDates('Tüm tarihler');
+                expect(find.text('1.690,00'), findsOneWidget);
+                if (screen.key == 'bank_movements') {
+                  expect(find.text('10.810,00'), findsOneWidget);
+                }
+                await applyDates('Sıfırla');
+                expect(find.text('1.690,00'), findsNothing);
+              }
               final isForm = screen.key.endsWith('_create') ||
                   screen.key.endsWith('_edit');
               if (!isForm) {
@@ -358,7 +384,18 @@ void main() {
                           }
                         ];
                       if (p.contains('/Kasahareket/GetBy') ||
-                          p.contains('/Bankahareket/GetBy')) data = movements;
+                          p.contains('/Bankahareket/GetBy')) {
+                        data = [
+                          for (final (i, row) in movements.indexed)
+                            {
+                              ...row,
+                              'Kayityapankulid': 17,
+                              'Tarih': DateTime.now()
+                                  .subtract(Duration(days: i * 150))
+                                  .toIso8601String(),
+                            },
+                        ];
+                      }
                       if (p.contains('/Tahsilat') && !p.contains('GetNew'))
                         data = collections;
                       if (p.endsWith('/Doviz')) data = currencies;

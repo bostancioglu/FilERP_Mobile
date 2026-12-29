@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../helpers/response.dart';
+import '../../../models/entities/fatura/fatura_tarih_araligi.dart';
+import '../../../widgets/fatura_tarih_filtresi.dart';
 import '../../../services/auth/authorization_session.dart';
 import '../../../services/ebelge/incoming_invoice_service.dart';
 
@@ -16,8 +18,9 @@ class GelenFaturalarPage extends StatefulWidget {
 
 class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
   final _service = IncomingInvoiceService();
-  final _form = GlobalKey<FormState>();
-  final _taxNumber = TextEditingController();
+  // Portal iki tarihi de zorunlu tutuyor. Boş sınırlar seçim aralığının uçlarıdır.
+  static final _firstDate = DateTime(2000);
+  String _taxNumber = '';
   final _dateFormat = DateFormat('dd.MM.yyyy');
   final _moneyFormat = NumberFormat.decimalPatternDigits(
     locale: 'tr_TR',
@@ -25,53 +28,142 @@ class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
   );
   final _invoices = <IncomingInvoice>[];
   final _usedCursors = <int>{};
-  late DateTimeRange _dates;
+  var _dates = FaturaTarihAraligi.sonUcAy();
   int _matchStatus = 0;
   int _nextCursor = 0;
   bool _loading = false;
-  bool _loaded = false;
+
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    final today = DateUtils.dateOnly(DateTime.now());
-    _dates = DateTimeRange(
-      start: DateTime(today.year, today.month, 1),
-      end: today,
-    );
     _load();
-  }
-
-  @override
-  void dispose() {
-    _taxNumber.dispose();
-    super.dispose();
   }
 
   void _clearResults() {
     _invoices.clear();
     _usedCursors.clear();
     _nextCursor = 0;
-    _loaded = false;
     _error = null;
   }
 
-  Future<void> _pickDates() async {
-    final dates = await showDateRangePicker(
+  Future<void> _filters() async {
+    var range = _dates;
+    var status = _matchStatus;
+    var tax = _taxNumber;
+    var form = GlobalKey<FormState>();
+    final apply = await showModalBottomSheet<bool>(
       context: context,
-      firstDate: DateTime(2000),
-      lastDate: DateUtils.dateOnly(DateTime.now()),
-      initialDateRange: _dates,
-      helpText: 'Fatura tarih aralığı',
-      cancelText: 'Vazgeç',
-      saveText: 'Uygula',
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: false,
+      builder: (_) => StatefulBuilder(
+          builder: (ctx, update) => Padding(
+                padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+                child: SafeArea(
+                    top: false,
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Flexible(
+                          child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                        child: Form(
+                            key: form,
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(children: [
+                                    Expanded(
+                                        child: Text('Filtreler',
+                                            style: Theme.of(ctx)
+                                                .textTheme
+                                                .titleLarge)),
+                                    TextButton.icon(
+                                        onPressed: () => update(() {
+                                              range =
+                                                  FaturaTarihAraligi.sonUcAy();
+                                              tax = '';
+                                              status = 0;
+                                              form = GlobalKey<FormState>();
+                                            }),
+                                        icon: const Icon(
+                                            Icons.filter_alt_off_outlined),
+                                        label: const Text('Sıfırla')),
+                                  ]),
+                                  const SizedBox(height: 12),
+                                  TextFormField(
+                                    initialValue: tax,
+                                    onChanged: (value) => tax = value,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                      LengthLimitingTextInputFormatter(11),
+                                    ],
+                                    decoration: const InputDecoration(
+                                      labelText: 'Cari VKN / TCKN',
+                                      hintText: 'Boş bırakılırsa tüm cariler',
+                                      prefixIcon: Icon(Icons.business_outlined),
+                                    ),
+                                    validator: (value) {
+                                      final length = value?.length ?? 0;
+                                      if (length == 0 ||
+                                          length == 10 ||
+                                          length == 11) {
+                                        return null;
+                                      }
+                                      return 'VKN 10, TCKN 11 haneli olmalı.';
+                                    },
+                                  ),
+                                  const SizedBox(height: 16),
+                                  const Text('Eşleşme durumu',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w700)),
+                                  const SizedBox(height: 8),
+                                  Wrap(spacing: 8, children: [
+                                    for (final option in const {
+                                      0: 'Tümü',
+                                      1: 'Eşleşen',
+                                      2: 'Eşleşmeyen'
+                                    }.entries)
+                                      ChoiceChip(
+                                          label: Text(option.value),
+                                          selected: status == option.key,
+                                          onSelected: (_) => update(
+                                              () => status = option.key)),
+                                  ]),
+                                  const SizedBox(height: 16),
+                                  FaturaTarihFiltresi(
+                                      range: range,
+                                      firstDate: _firstDate,
+                                      lastDate:
+                                          DateUtils.dateOnly(DateTime.now()),
+                                      onChanged: (value) =>
+                                          update(() => range = value)),
+                                ])),
+                      )),
+                      Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                          child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(48)),
+                              onPressed: !range.gecerli
+                                  ? null
+                                  : () {
+                                      if (form.currentState!.validate()) {
+                                        Navigator.pop(ctx, true);
+                                      }
+                                    },
+                              icon: const Icon(Icons.check_rounded),
+                              label: const Text('Uygula'))),
+                    ])),
+              )),
     );
-    if (dates == null || !mounted) return;
-    setState(() {
-      _dates = dates;
-      _clearResults();
-    });
+    if (apply != true || !mounted) return;
+    _dates = range;
+    _matchStatus = status;
+    _taxNumber = tax;
+    await _load();
   }
 
   Future<void> _load({bool more = false}) async {
@@ -89,9 +181,9 @@ class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
       if (!mounted || revision != session.revision) return;
       final result = await _service.list(
         token: prefs.getString('token_final') ?? '',
-        start: _dates.start,
-        end: _dates.end,
-        taxNumber: _taxNumber.text,
+        start: _dates.baslangic ?? _firstDate,
+        end: _dates.bitis ?? DateTime.now(),
+        taxNumber: _taxNumber,
         matchStatus: _matchStatus,
         afterValue: cursor,
       );
@@ -106,7 +198,6 @@ class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
                 !_usedCursors.contains(next)
             ? next
             : 0;
-        _loaded = true;
       });
     } catch (error) {
       if (!mounted || revision != session.revision) return;
@@ -122,82 +213,24 @@ class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Gelen Faturalar')),
+        appBar: AppBar(title: const Text('Gelen Faturalar'), actions: [
+          IconButton(
+              tooltip: 'Yenile',
+              onPressed: _loading ? null : () => _load(),
+              icon: const Icon(Icons.refresh)),
+          IconButton(
+              tooltip: 'Filtreler',
+              onPressed: _loading ? null : _filters,
+              icon: Badge(
+                  isLabelVisible: _dates.baslangic != null ||
+                      _dates.bitis != null ||
+                      _matchStatus != 0 ||
+                      _taxNumber.isNotEmpty,
+                  child: const Icon(Icons.tune_rounded))),
+        ]),
         body: SafeArea(
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Form(
-                  key: _form,
-                  child: Column(
-                    children: [
-                      TextFormField(
-                        controller: _taxNumber,
-                        enabled: !_loading,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(11),
-                        ],
-                        decoration: const InputDecoration(
-                          labelText: 'Cari VKN / TCKN',
-                          hintText: 'Boş bırakılırsa tüm cariler',
-                          prefixIcon: Icon(Icons.business_outlined),
-                        ),
-                        validator: (value) {
-                          final length = value?.length ?? 0;
-                          if (length == 0 || length == 10 || length == 11) {
-                            return null;
-                          }
-                          return 'VKN 10, TCKN 11 haneli olmalı.';
-                        },
-                        onChanged: (_) => setState(_clearResults),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: _loading ? null : _pickDates,
-                            icon: const Icon(Icons.date_range_outlined),
-                            label: Text(
-                              '${_dateFormat.format(_dates.start)} – '
-                              '${_dateFormat.format(_dates.end)}',
-                            ),
-                          ),
-                          DropdownButton<int>(
-                            value: _matchStatus,
-                            items: const [
-                              DropdownMenuItem(value: 0, child: Text('Tümü')),
-                              DropdownMenuItem(
-                                  value: 1, child: Text('Eşleşen')),
-                              DropdownMenuItem(
-                                  value: 2, child: Text('Eşleşmeyen')),
-                            ],
-                            onChanged: _loading
-                                ? null
-                                : (value) => setState(() {
-                                      _matchStatus = value ?? 0;
-                                      _clearResults();
-                                    }),
-                          ),
-                          FilledButton(
-                            onPressed: _loading
-                                ? null
-                                : () {
-                                    if (_form.currentState!.validate()) _load();
-                                  },
-                            child: const Text('Listele'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               if (_loading) const LinearProgressIndicator(),
               if (_error != null)
                 Padding(
@@ -209,11 +242,9 @@ class _GelenFaturalarPageState extends State<GelenFaturalarPage> {
               Expanded(
                 child: _invoices.isEmpty
                     ? Center(
-                        child: Text(_loaded
-                            ? 'Bu filtrelere uygun fatura bulunamadı.'
-                            : _loading || _error != null
-                                ? ''
-                                : 'Sonuçları görmek için Listele’ye dokunun.'),
+                        child: Text(_loading || _error != null
+                            ? ''
+                            : 'Bu filtrelere uygun fatura bulunamadı.'),
                       )
                     : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),

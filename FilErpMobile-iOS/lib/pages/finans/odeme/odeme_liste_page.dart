@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +27,7 @@ class _OdemeListePageState extends State<OdemeListePage> {
   final _service = OdemeService();
   late Future<List<Odeme>> _payments;
   bool _deleting = false;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
 
   @override
   void initState() {
@@ -90,7 +93,9 @@ class _OdemeListePageState extends State<OdemeListePage> {
     if (confirmed != true ||
         !mounted ||
         _deleting ||
-        session.revision != revision) return;
+        session.revision != revision) {
+      return;
+    }
     setState(() => _deleting = true);
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -120,6 +125,12 @@ class _OdemeListePageState extends State<OdemeListePage> {
       appBar: AppBar(
         title: const Text('Ödemeler'),
         actions: [
+          DocumentFilterButton(
+            status: null,
+            showStatus: false,
+            dateRange: _tarih,
+            onApply: (selection) => setState(() => _tarih = selection.dateRange!),
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Yenile',
@@ -168,7 +179,9 @@ class _OdemeListePageState extends State<OdemeListePage> {
                       ),
                     );
                   }
-                  final items = snapshot.data ?? [];
+                  final items = (snapshot.data ?? const <Odeme>[])
+                      .where((payment) => _tarih.kapsar(payment.tarih))
+                      .toList();
                   if (items.isEmpty) {
                     return const Center(child: Text('Ödeme kaydı bulunamadı.'));
                   }

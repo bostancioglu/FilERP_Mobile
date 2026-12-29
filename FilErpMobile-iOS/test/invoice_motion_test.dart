@@ -44,7 +44,7 @@ String signIn() {
 
 Map<String, dynamic> invoice(int i) => {
       'Id': 'f$i',
-      'Tarih': '2026-12-${(20 - i).toString().padLeft(2, '0')}T10:00:00',
+      'Tarih': DateTime.now().subtract(Duration(days: i)).toIso8601String(),
       'Belgeserino': 'SF-10$i',
       'Kayityapankulid': 17,
       'Belgedurum': 1,

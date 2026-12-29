@@ -14,13 +14,18 @@ class RaporService {
     'Authorization': 'Bearer $token',
   };
 
+  // Hareket filtrelerinde API bitiş anını da dahil eder.
+  String _dayEnd(DateTime date) =>
+      DateTime(date.year, date.month, date.day, 23, 59, 59, 999, 999)
+          .toIso8601String();
+
   Future<List<ViewStokhareket>> getStokHareket(String token, {
     DateTime? tarih1, DateTime? tarih2,
     int? stokid, int? cariid, int? projeid, int? depoid,
   }) async {
     final filter = {
       if (tarih1  != null) "Tarih1":  tarih1.toIso8601String(),
-      if (tarih2  != null) "Tarih2":  tarih2.toIso8601String(),
+      if (tarih2  != null) "Tarih2":  _dayEnd(tarih2),
       if (stokid  != null) "Stokid":  stokid,
       if (cariid  != null) "Cariid":  cariid,
       if (projeid != null) "Projeid": projeid,
@@ -91,6 +96,7 @@ class RaporService {
       projeid: projeid,
       dovizid: dovizid,
     );
+    if (tarih2 != null) filter['Tarih2'] = _dayEnd(tarih2);
     final res = await RaporApi.postResponse(
         'VW_Carihareket/Filter', filter, token: token);
     if (res.statusCode != 200) throw Exception(parseApiError(res));

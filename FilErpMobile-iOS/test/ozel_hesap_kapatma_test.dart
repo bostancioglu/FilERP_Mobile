@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:FilERP/config/api_config.dart';
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/pages/cari/ozel_hesap_kapatma_page.dart';
 import 'package:FilERP/pages/cari/cari_detay_page.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
@@ -60,6 +62,7 @@ void main() {
       await tester.tap(find.text('Yeni Kapatma'));
       await tester.pumpAndSettle();
 
+      expect(find.byTooltip('Filtreler'), findsNothing);
       await tester.tap(find.text('Borç hareketi'));
       await tester.pumpAndSettle();
       await tester.tap(find.textContaining('FAT-1'));
@@ -132,10 +135,15 @@ void main() {
                     {
                       'Borccarihareketid': 'debt',
                       'Alacakcarihareketid': 'credit',
+                      'Kayittarihi': DateTime.now().toIso8601String(),
                       'Tutar': 20
                     },
                     if (saved != null && deletes == 0)
-                      {...saved!, 'Id': closureId},
+                      {
+                        ...saved!,
+                        'Id': closureId,
+                        'Kayittarihi': DateTime.now().toIso8601String()
+                      },
                   ]);
                 case '/api/Ozelhesapkapatma/$closureId':
                   expect(request.method, 'DELETE');
@@ -153,6 +161,72 @@ void main() {
     expect(saved, containsPair('Tutar', 20.5));
     expect(saved, containsPair('Borccarihareketid', 'debt'));
     expect(saved, containsPair('Alacakcarihareketid', 'credit'));
+  });
+
+  testWidgets('history filters closure dates independently of movements',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final range = FaturaTarihAraligi.sonUcAy();
+    final start = range.baslangic!;
+    final end = range.bitis!;
+    var calls = 0;
+    Map<String, dynamic> closure(int amount, DateTime? date,
+            {DateTime? updated}) =>
+        {
+          'Borccarihareketid': 'debt',
+          'Alacakcarihareketid': 'credit',
+          'Tutar': amount,
+          'Kayittarihi': date?.toIso8601String(),
+          'Islemtarihi': updated?.toIso8601String(),
+        };
+    await http.runWithClient(() async {
+      await tester.pumpWidget(const MaterialApp(
+          home: OzelHesapKapatmaPage(cariId: 9, cariAdi: 'Test')));
+      await tester.pumpAndSettle();
+      expect(find.text('Son 3 ay'), findsNothing);
+      expect(find.text('10,00 TL'), findsOneWidget);
+      expect(find.text('20,00 TL'), findsOneWidget);
+      expect(find.text('30,00 TL'), findsNothing);
+      expect(find.text('40,00 TL'), findsNothing);
+      Future<void> apply(String label) async {
+        await tester.tap(find.byTooltip('Filtreler'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Uygula'));
+        await tester.pumpAndSettle();
+      }
+
+      await apply('Bugün');
+      expect(find.text('10,00 TL'), findsNothing);
+      expect(find.text('20,00 TL'), findsOneWidget);
+      await apply('Tüm tarihler');
+      expect(find.text('30,00 TL'), findsOneWidget);
+      expect(find.text('40,00 TL'), findsOneWidget);
+      await apply('Sıfırla');
+      expect(find.text('10,00 TL'), findsOneWidget);
+      expect(find.text('30,00 TL'), findsNothing);
+      expect(calls, 2);
+    },
+        () => MockClient((request) async {
+              calls++;
+              expect(request.method, 'GET');
+              if (request.url.path.contains('/Ozelhesapkapatma/')) {
+                return response([
+                  closure(10, start),
+                  closure(20, null,
+                      updated: DateTime(
+                          end.year, end.month, end.day, 23, 59, 59, 999)),
+                  closure(30, DateTime(start.year, start.month, start.day - 1),
+                      updated: end),
+                  closure(40, null),
+                ]);
+              }
+              return response([]);
+            }));
   });
 
   testWidgets('read permission shows history without mutation actions',
@@ -188,6 +262,7 @@ void main() {
                             'Id': closureId,
                             'Borccarihareketid': 'debt',
                             'Alacakcarihareketid': 'credit',
+                            'Kayittarihi': DateTime.now().toIso8601String(),
                             'Tutar': 20,
                           }
                         ]

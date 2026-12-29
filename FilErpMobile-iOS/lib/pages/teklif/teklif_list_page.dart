@@ -1,6 +1,6 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
 import 'package:FilERP/widgets/document_list_actions.dart';
 import 'package:FilERP/widgets/document_filter_button.dart';
-import 'package:FilERP/services/auth/menu_access.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../widgets/erp_page_style.dart';
@@ -30,12 +30,14 @@ class _TeklifListPageState extends State<TeklifListPage> {
   List<TeklifDto> _quotes = [];
   bool _loading = true, _denied = false;
   int? _status;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
   TeklifService get _service => TeklifService(sales: widget.sales);
   String get _kind => widget.sales ? 'Satış' : 'Alış';
   List<TeklifDto> get _filtered {
     final query = _search.text.trim().toLowerCase();
     return _quotes
         .where((q) =>
+            _tarih.kapsar(q.tarih) &&
             (_status == null || (q.belgedurum ?? 0) == _status) &&
             [q.belgeserino, q.cari?.Ad, q.cari?.Kod]
                 .any((v) => (v ?? '').toLowerCase().contains(query)))
@@ -125,8 +127,10 @@ class _TeklifListPageState extends State<TeklifListPage> {
   }
 
   Widget _filterButton() => DocumentFilterButton(
+      dateRange: _tarih,
       status: _status,
       onApply: (selection) => setState(() {
+            _tarih = selection.dateRange!;
             _status = selection.status;
           }));
 

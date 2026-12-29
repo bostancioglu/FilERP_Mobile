@@ -111,7 +111,6 @@ final cariBorcAlacakTanim = RaporTanim(
     RaporFiltreTuru.anahtar
   ],
   anahtarEtiketi: 'Bakiyesi sıfır olanları gizle',
-  tarihVarsayilan: false,
   getir: _cariBorcAlacak,
 );
 
@@ -173,7 +172,6 @@ final stokBakiyeTanim = RaporTanim(
   ],
   anahtarEtiketi: 'Bakiyesi sıfır olanları gizle',
   anahtarVarsayilan: true,
-  tarihVarsayilan: false,
   getir: _stokBakiye,
 );
 
@@ -199,9 +197,8 @@ Future<RaporSonuc> _stokSayimFark(RaporFiltre f) async {
     RaporKolon('Fark Maliyeti', tip: RaporKolonTipi.tutar, toplamla: true),
   ];
   final proje = f.proje?.id;
-  final liste = await RaporApi.get(proje == null
-      ? 'VW_Stoksayimfark'
-      : 'VW_Stoksayimfark/ByProjeid/$proje');
+  final liste = await RaporApi.get(
+      proje == null ? 'VW_Stoksayimfark' : 'VW_Stoksayimfark/ByProjeid/$proje');
   liste.sort((a, b) {
     final c = (b.t('Sayimtarihi') ?? DateTime(2000))
         .compareTo(a.t('Sayimtarihi') ?? DateTime(2000));
@@ -236,9 +233,25 @@ final stokSayimFarkTanim = RaporTanim(
   ikon: Icons.fact_check_outlined,
   renk: const Color(0xFFF59E0B),
   filtreler: const [RaporFiltreTuru.proje],
-  tarihVarsayilan: false,
   getir: _stokSayimFark,
 );
+
+Map<String, dynamic> _donemFiltresi(RaporFiltre f,
+    {int? cariid, int? stokid, int? dovizid, String? belgeno}) {
+  final bitis = f.tarih2;
+  return {
+    ...RaporApi.filtre(
+        tarih1: f.tarih1,
+        cariid: cariid,
+        stokid: stokid,
+        dovizid: dovizid,
+        belgeno: belgeno),
+    if (bitis != null)
+      'Tarih2':
+          DateTime(bitis.year, bitis.month, bitis.day, 23, 59, 59, 999, 999)
+              .toIso8601String(),
+  };
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 21 • Fatura İcmali
@@ -263,11 +276,7 @@ Future<RaporSonuc> _faturaIcmali(RaporFiltre f) async {
 
   final kayitlar = await RaporApi.post(
     'VW_Faturairsaliyeicmali/Query',
-    RaporApi.filtre(
-        tarih1: f.tarih1,
-        tarih2: f.tarih2,
-        cariid: f.cari?.Id,
-        belgeno: f.belgeno),
+    _donemFiltresi(f, cariid: f.cari?.Id, belgeno: f.belgeno),
   );
   final liste = kayitlar
       .where((r) => izinli.contains(r.i('belgeturu')))
@@ -324,6 +333,7 @@ Future<RaporSonuc> _faturaIcmali(RaporFiltre f) async {
 }
 
 final faturaIcmaliTanim = RaporTanim(
+  sonUcAyVarsayilan: true,
   no: '21',
   baslik: 'Fatura İcmali',
   aciklama: 'Satış ve alış faturaları belge bazında',
@@ -355,9 +365,8 @@ Future<RaporSonuc> _faturaDetay(RaporFiltre f) async {
     RaporKolon('Net Tutar', tip: RaporKolonTipi.tutar, toplamla: true),
     RaporKolon('Tutar', tip: RaporKolonTipi.tutar, toplamla: true),
   ];
-  final filtre = RaporApi.filtre(
-    tarih1: f.tarih1,
-    tarih2: f.tarih2,
+  final filtre = _donemFiltresi(
+    f,
     cariid: f.cari?.Id,
     stokid: f.stok?.Id,
     belgeno: f.belgeno,
@@ -400,6 +409,7 @@ Future<RaporSonuc> _faturaDetay(RaporFiltre f) async {
 }
 
 final faturaDetayTanim = RaporTanim(
+  sonUcAyVarsayilan: true,
   no: '22',
   baslik: 'Fatura Detay',
   aciklama: 'Fatura kalemleri: stok, miktar, tutar',
@@ -430,8 +440,7 @@ Future<RaporSonuc> _cekSenet(RaporFiltre f) async {
     RaporKolon('Tutar', tip: RaporKolonTipi.tutar, toplamla: true),
     RaporKolon('Durum'),
   ];
-  final filtre =
-      RaporApi.filtre(tarih1: f.tarih1, tarih2: f.tarih2, cariid: f.cari?.Id);
+  final filtre = _donemFiltresi(f, cariid: f.cari?.Id);
 
   // (tür adı, yön adı, endpoint, numara alanı)
   final kaynaklar = <(String, String, String, String)>[];
@@ -489,6 +498,7 @@ Future<RaporSonuc> _cekSenet(RaporFiltre f) async {
 }
 
 final cekSenetTanim = RaporTanim(
+  sonUcAyVarsayilan: true,
   no: '31',
   baslik: 'Çek / Senet',
   aciklama: 'Çek ve senet listesi (müşteri / borç)',
@@ -525,7 +535,7 @@ Future<RaporSonuc> _kasaHareket(RaporFiltre f) async {
   ];
   var kayitlar = await RaporApi.post(
     'VW_Finanskasahareket/Query',
-    RaporApi.filtre(tarih1: f.tarih1, tarih2: f.tarih2, dovizid: f.doviz?.Id),
+    _donemFiltresi(f, dovizid: f.doviz?.Id),
   );
   if (f.kasa != null)
     kayitlar = kayitlar.where((r) => r.i('kasaid') == f.kasa!.Id).toList();
@@ -568,6 +578,7 @@ Future<RaporSonuc> _kasaHareket(RaporFiltre f) async {
 }
 
 final kasaHareketTanim = RaporTanim(
+  sonUcAyVarsayilan: true,
   no: '42',
   baslik: 'Kasa Hareket',
   aciklama: 'Kasa bazında giriş / çıkış hareketleri',
@@ -621,7 +632,6 @@ final bankaGenelDurumTanim = RaporTanim(
   ikon: Icons.account_balance_rounded,
   renk: const Color(0xFF0EA5E9),
   filtreler: const [RaporFiltreTuru.banka, RaporFiltreTuru.doviz],
-  tarihVarsayilan: false,
   getir: _bankaGenelDurum,
 );
 
@@ -642,7 +652,7 @@ Future<RaporSonuc> _bankaHareket(RaporFiltre f) async {
   ];
   var kayitlar = await RaporApi.post(
     'VW_Finansbankahareket/Query',
-    RaporApi.filtre(tarih1: f.tarih1, tarih2: f.tarih2, dovizid: f.doviz?.Id),
+    _donemFiltresi(f, dovizid: f.doviz?.Id),
   );
   if (f.banka != null)
     kayitlar =
@@ -690,6 +700,7 @@ Future<RaporSonuc> _bankaHareket(RaporFiltre f) async {
 }
 
 final bankaHareketTanim = RaporTanim(
+  sonUcAyVarsayilan: true,
   no: '52',
   baslik: 'Banka Hareket',
   aciklama: 'Banka hesabı bazında hareketler',

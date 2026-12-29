@@ -1,3 +1,5 @@
+import 'package:FilERP/models/entities/fatura/fatura_tarih_araligi.dart';
+import 'package:FilERP/widgets/document_filter_button.dart';
 import 'package:FilERP/services/auth/authorization_session.dart';
 import 'package:FilERP/widgets/permission_page.dart';
 import '../../../theme/app_theme.dart';
@@ -31,7 +33,14 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
   Color get _kRed => Theme.of(context).colorScheme.primary;
   ColorScheme get _scheme => Theme.of(context).colorScheme;
   Color get _background => Theme.of(context).scaffoldBackgroundColor;
+  FaturaTarihAraligi _tarih = FaturaTarihAraligi.sonUcAy();
+  List<BankahareketDto> _all = [];
   List<BankahareketDto> _list = [];
+
+  void _filterByDate() {
+    _list = _all.where((row) => _tarih.kapsar(row.Tarih)).toList();
+  }
+
   bool _loading = true;
   bool _yetkiHatasi = false;
 
@@ -74,7 +83,8 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
           .getByBankahesapid(token, widget.bankahesap.Id as int);
       if (!mounted) return;
       setState(() {
-        _list = data;
+        _all = data;
+        _filterByDate();
         _loading = false;
       });
     } catch (e) {
@@ -158,18 +168,29 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
         centerTitle: false,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(widget.bankahesap.Ad ?? 'Banka Hareketleri',
+              maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontWeight: FontWeight.bold,
                   fontSize: 18,
                   color: _scheme.onSurface)),
           Text('Finans • ${widget.bankahesap.Kod ?? ''}',
+              maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 11,
                   color: _scheme.onSurfaceVariant)),
         ]),
         actions: [
+          DocumentFilterButton(
+            status: null,
+            showStatus: false,
+            dateRange: _tarih,
+            onApply: (selection) => setState(() {
+              _tarih = selection.dateRange!;
+              _filterByDate();
+            }),
+          ),
           IconButton(
               tooltip: 'Yenile',
               icon: Icon(Icons.refresh_rounded, color: _scheme.onSurface),
@@ -208,7 +229,7 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
           Container(width: 1, height: 34, color: _scheme.outlineVariant),
           Expanded(
               child: _ozetItem(
-                  'Bakiye',
+                  'Net',
                   _bakiye,
                   _bakiye >= 0 ? _kGreen : _kRed,
                   Icons.account_balance_outlined)),
@@ -224,7 +245,7 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
             Expanded(child: _ozetItemFx('Çıkış ($birim)', _dovizCikis, _kRed)),
             Container(width: 1, height: 26, color: _scheme.outlineVariant),
             Expanded(
-                child: _ozetItemFx('Bakiye ($birim)', _dovizBakiye,
+                child: _ozetItemFx('Net ($birim)', _dovizBakiye,
                     _dovizBakiye >= 0 ? _kGreen : _kRed)),
           ]),
         ],
@@ -278,7 +299,7 @@ class _BankahareketListePageState extends State<BankahareketListePage> {
           Icon(Icons.account_balance_outlined,
               size: 64, color: _scheme.outlineVariant),
           SizedBox(height: 16),
-          Text('Henüz hareket yok',
+          Text(_all.isEmpty ? 'Henüz hareket yok' : 'Seçilen dönemde hareket yok',
               style: TextStyle(
                   fontFamily: 'Roboto',
                   fontSize: 15,
